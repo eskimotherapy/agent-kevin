@@ -28,7 +28,7 @@ This isn't a chat wrapper. It's an **operating system for personal AI**:
 - A 32-skill library covering onboarding, project lifecycle, daily/weekly/monthly cadences, trip planning, worktree setup, API-request drafting, and read-only SEO auditing.
 - A knowledge pipeline that turns every conversation into structured, queryable memory.
 - A skill-pack system for opt-in capabilities (SEO, Browser) and an install-on-demand bridge to community skill libraries via [skills.sh](https://skills.sh).
-- Bundled behaviour is `disable-model-invocation: true` — Kevin only acts when you ask, never spontaneously. The exceptions are five helper skills Kevin can run on its own when you ask: `dashboard` (refresh the mission-control page), `where-am-i` (session radar), `permission-check` (translate + safety-grade a permission prompt you paste from another session), `api-collections` (draft API requests for you to fire in your API client — authoring only, never sends), and `roadmap` (wizard-built roadmap surfaces — always interviews before writing); none mutates knowledge or task state.
+- Bundled behaviour is `disable-model-invocation: true` — Kevin only acts when you ask, never spontaneously. The exceptions are six helper skills Kevin can run on its own when you ask: `dashboard` (refresh the mission-control page), `where-am-i` (session radar), `find-session` (locate a past session by what it worked on and hand back its resume command), `standup` (your last 24h as did / next / blocked), `api-collections` (draft API requests for you to fire in your API client — authoring only, never sends), and `roadmap` (wizard-built roadmap surfaces — always interviews before writing); none mutates knowledge or task state.
 
 > *Kevin is named after the loyal minion. Helpful, enthusiastic, a little nerdy.*
 
@@ -514,6 +514,8 @@ Give each one its own identity with [`/agent-kevin:rename-agent`](#-naming-your-
 
 **The single rule: no `KEVIN_*` variable in `~/.claude/settings.json` or your shell rc.** It's machine-wide and outranks the walk-up, so one value captures every session for one brain and the rest become unreachable. Anything per-home goes in that home's `.claude/settings.local.json`.
 
+Each home can even bill against its own Claude account — see [Running homes on different Claude accounts](#running-homes-on-different-claude-accounts).
+
 ### 4. Augmenting an existing project
 You already have a project with its own `CLAUDE.md`. You want Kevin's memory + task system layered on top, without overwriting your existing instructions.
 
@@ -567,7 +569,7 @@ graph LR
 
 ## 🧱 What you get
 
-### Core skills (27), always loaded
+### Core skills (25+), always loaded
 
 | Skill | What it does |
 |---|---|
@@ -579,12 +581,13 @@ graph LR
 | `flywheel` | Cross-project work session, framed by the north-star roadmap (and each project's own), whose milestone statuses it keeps honest |
 | `sync` | End-to-end maintenance: compile → lint+fix → prune → flywheel → scan → dashboards → closing interview in one pass |
 | `morning-briefing` / `evening-briefing` | Daily orient + wrap |
+| `standup` | Your standup update in three parts — what you did in the last 24h (merged PRs, hand-run prod actions, investigations with no commit), what you're picking up next, and what's blocked with named owners. Glanceable while presenting; flags older work a skipped run may have left unsaid; `/agent-kevin:standup 48` to widen (auto-invocable) |
 | `weekly-goals` / `monthly-goals` / `yearly-goals` | Goal-setting cadences — weeks, monthly themes, and the year planned quarter by quarter |
 | `quick-pulse` | 60-second status check |
 | `self-review` | Process feedback into skill refinements |
 | `dashboard` | Refresh + open the Agent OS mission-control page (auto-invocable) |
 | `where-am-i` | Radar over recent Claude Code sessions — what you were working on, where you left off (auto-invocable) |
-| `permission-check` | Paste a permission-dialog screenshot from another session → plain-language translation, 🟢/🟡/🔴 safety grade, recommended answer, graded report (auto-invocable) |
+| `find-session` | Locate a past session by what it worked on — a branch, a PR, a bug — content search over all transcript history, ranked by did-the-work signals, ending in its resume command (auto-invocable) |
 | `api-collections` | Draft API requests as file-based collections in `<HOME>/reports/api/<adapter>/` (or a named location) — you visualize and fire them in your API client (Bruno adapter shipped, curl fallback); Kevin authors, never sends |
 | `setup-worktree` | Create a sibling git worktree on a new branch and bootstrap it (copy local files, install, build) |
 | `upgrade` / `release` | Consumer applies a new plugin version to the home; maintainer cuts one (CHANGELOG + tag) |
@@ -661,7 +664,7 @@ agent-kevin/
 ├── mcp-server/              # the kevin MCP server (Bun)
 │   ├── src/
 │   └── package.json
-├── skills/                  # 32 skills (25 core + 6 SEO + 1 Browser) auto-load with plugin
+├── skills/                  # 30+ skills (core + SEO + Browser) auto-load with plugin
 │                            #   (per-version upgrade migrations live in skills/upgrade/scripts/<v>.ts)
 ├── templates/               # init copies these into <HOME>
 │   ├── CLAUDE.md            # → <HOME>/CLAUDE.md (or CLAUDE.local.md on collision)
@@ -788,6 +791,40 @@ The marker is the **data dir**, never `SOUL.md`. Every agent's home has a `SOUL.
 `AGENT_KNOWLEDGE` and `AGENT_PROJECTS` let you put those directories anywhere (e.g. a cloud-synced folder — iCloud Drive on macOS, OneDrive on WSL2 — an external drive, or a separate git repo). The init wizard offers this during scaffold and, if the chosen path is **outside the agent home**, automatically appends `permissions.allow` (and `sandbox.filesystem.allowWrite` where supported) entries to `<HOME>/.claude/settings.json` so Claude Code can read/write there without prompting. If you set these env vars after init, edit `settings.json` yourself.
 
 Two homes for env keys, split by sensitivity. **Secret credentials** (`SERPAPI_KEY`, `OPENPAGERANK_API_KEY`, `PERPLEXITY_API_KEY`, `GITHUB_TOKEN`, `AGENT_DB_*`, plus the Google OAuth files) live in `<HOME>/.kevin/secrets/.env` (and `.kevin/secrets/google/`) — a deny-gated store Kevin's own tools can't read, gitignored. **Non-secret** config (`GSC_SITE_URL`, `AGENT_CODE_PATH`, `AGENT_GIT_REPOS`) lives in `<HOME>/.claude/settings.local.json` `env` block, also gitignored. The rule: **init owns universal-infra env keys; `configure-skills` owns pack-gated keys.** Kevin's only universal-infra keys are the optional `AGENT_CODE_PATH` / `AGENT_GIT_REPOS` pair — init writes them only if you give a codebase path at Step 4b (otherwise `/init` writes an empty `{}`). Every pack key `configure-skills` plants as an empty placeholder when you activate the matching pack — the secret ones into `secrets/.env`, `GSC_SITE_URL` into `settings.local.json`. **You fill the values in your editor** — neither flow asks for them in chat, since secrets must not enter the session transcript or the Anthropic API. (The codebase path isn't a secret, so init does ask for it in plain chat.)
+
+### Running homes on different Claude accounts
+
+Claude Code's `/login` is a single slot per OS user (last login wins), so on its own it can't keep two homes on two subscriptions. `CLAUDE_CODE_OAUTH_TOKEN` can: it sits above the `/login` slot in Claude Code's credential precedence, and each session resolves its own `settings.local.json` `env` block at launch. Give each home its own token and two homes authenticate against two different subscriptions at the same time.
+
+Mint one token per account with [`claude setup-token`](https://docs.claude.com/en/docs/claude-code/cli-reference) (requires Pro/Max/Team/Enterprise; the token is subscription-backed, inference-only, and valid for a year):
+
+```bash
+# 1. In any session: /login as account A
+claude setup-token          # runs an OAuth flow, prints a token for account A
+# 2. Put the token in home A's env block (see below)
+# 3. /login as account B, run setup-token again, put that one in home B
+```
+
+```jsonc
+// <HOME>/.claude/settings.local.json  (gitignored)
+{
+  "env": {
+    "CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-..."
+  }
+}
+```
+
+This is the one credential that lives in `settings.local.json` rather than the secrets store: Claude Code itself consumes it at launch, before Kevin's tools exist, so the deny-gated `.kevin/secrets/.env` can't carry it. The file is gitignored either way.
+
+The gotchas, learned the hard way:
+
+- **Switch `/login` between mints.** `setup-token` issues a token for whatever account you're currently logged into; running it twice without switching yields two tokens for the *same* subscription.
+- **The `env` block is read at launch, not hot-reloaded.** Adding the token to an open session does nothing; restart `claude`.
+- **Launch from the home root.** `settings.local.json` resolves from the launch directory — the [same convention](#-the-one-convention-launch-from-the-agent-home) everything else here relies on.
+- **Nothing higher-precedence may shadow it.** An `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` in your shell rc or `~/.claude/settings.json` silently outranks the token machine-wide.
+- **Verify with `/status` + `/usage`, not the shell.** `/status` shows the auth method (`CLAUDE_CODE_OAUTH_TOKEN` vs the `/login` fallback) but not the account; the definitive test is independent `/usage` meters — heavy work in one home should move only that account's usage. `echo $CLAUDE_CODE_OAUTH_TOKEN` in a session reads empty even when auth is live, since Claude Code doesn't export credentials into subprocesses.
+
+One caveat: `setup-token` is documented for CI/headless use, and the docs don't address running two subscription accounts concurrently on one OS user. If per-client **cost attribution** is what you're actually after, a Console API key (`ANTHROPIC_API_KEY`) from a separate Console organization per client is the cleaner instrument: itemized per-token spend you can invoice, with no ToS ambiguity.
 
 ### Database connections (`database_*` tools)
 

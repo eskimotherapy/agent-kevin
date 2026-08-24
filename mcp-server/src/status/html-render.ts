@@ -340,7 +340,7 @@ const reportChips = (reports: ReportRef[]): string => {
     .join('')}</div>`;
 };
 
-const REPORT_CATEGORY_ORDER = ['briefings', 'plans', 'radar', 'permissions', 'api'] as const;
+const REPORT_CATEGORY_ORDER = ['briefings', 'plans', 'radar', 'api'] as const;
 
 /** Dot hue per category — keyed to a representative row chip so the filter and
  *  the list share colors. Briefings uses the morning-briefing skill's hue. */
@@ -348,7 +348,6 @@ const CATEGORY_DOT: Record<string, string> = {
   briefings: 'morning-briefing',
   plans: 'plans',
   radar: 'where-am-i',
-  permissions: 'permission-check',
   api: 'api-collections'
 };
 
@@ -1004,7 +1003,7 @@ const cheatsheet = (plugin: string): Array<{ when: string; say: string; what: st
   {
     when: 'Morning and evening',
     say: `/${plugin}:sync`,
-    what: 'Full refresh — compile, lint, flywheel, dashboard — then a briefing. Picks morning automatically before 3pm, evening from 3pm to 3am (or say `sync morning` / `sync evening`).'
+    what: 'Full refresh — compile, lint, flywheel, dashboard — then a briefing. Picks the briefing automatically: morning if none ran today (even in the afternoon), evening once it has or past 9pm (or say `sync morning` / `sync evening`).'
   },
   {
     when: 'Between sessions',

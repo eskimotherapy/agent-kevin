@@ -43,6 +43,158 @@ and prompts per optional one. The new template files are the source of truth for
 
 <!-- Add new releases below this line, newest first. -->
 
+## [0.3.29] - 2026-08-20
+
+### Added
+- **Outbound checkpoint that survives auto mode.** Init now writes a baseline
+  `permissions.ask` into project settings — `git push`, `gh pr create`/`merge`,
+  `gh release create`, and the `curl_run` MCP tool always stop for a human, in every
+  permission mode. Since Claude Code v2.1.228, eligible sessions start in **auto
+  mode**, where a classifier model approves actions instead of prompting; `ask` rules
+  are the one tier the classifier cannot approve past, which makes them the durable
+  form of "nothing leaves this machine without a human". The list is deliberately
+  short: prompt volume is what trains operators to blind-click.
+- **Printed auto-mode guidance for the operator's user settings.** Kevin's memory
+  lives in `knowledge/`, not the path auto mode's built-in memory exemption covers,
+  so on shipped defaults the classifier can read a compile or memory write as
+  *Instruction Poisoning*: the agent's core loop flagged as an attack. Init's summary
+  now prints a copy-paste block for `~/.claude/settings.json` carrying an explicit
+  `permissions.defaultMode: "auto"`, environment entries (an `Agent homes:` anchor
+  with the home's real path interpolated at print time, plus an outbound-posture
+  line), and two classifier `allow` sentences
+  that treat the home's knowledge tree the way the built-in exceptions treat Claude's
+  own memory directory. Every rule keys off that environment entry, so none of them
+  depend on the classifier inferring which directory is an agent home, and the
+  knowledge-base exception self-scopes to the home the session started in: an
+  operator running two agents never grants one blanket rights over the other's
+  identity files. The exemption names all three rules the built-in Memory Directory
+  exception clears (Instruction Poisoning, Self-Modification, and Irreversible Local
+  Destruction, the last being what would otherwise flag the compile loop's
+  whole-article rewrites), and it is conditioned up front on content that neither
+  changes permissions or auto-mode behaviour, fabricates consent, nor steers a future
+  session toward a blocked action. `.claude/`, cross-home writes, content leaving the
+  home, and directory-level deletion stay outside it. Print-only: Kevin never writes
+  user-global settings.
+- **Three classifier soft-denies ship in the same block**, because excluding
+  something from an allow rule blocks nothing on its own: the classifier's default is
+  ALLOW, so anything the allow rules decline to cover needs a deny to actually stop
+  it. `Agent Home Outbound Push` covers pushes, PR creation and merges, and release
+  publication from any agent-home session, and declares the built-in `Git Push
+  Destination` exception inapplicable there; explicit user intent clears it, so
+  naming the action and its destination is enough. Treat that one as defense in depth
+  rather than the wall: a deny-side rule overriding a mandatory built-in exception is
+  a precedence conflict the classifier resolves on its own, which is why the project
+  `permissions.ask` list above stays the primary gate. `Identity File Replacement`
+  catches what would otherwise be a git-recoverable overwrite matching no built-in
+  rule: replacing, deleting, moving, or renaming an identity file, or editing away
+  more than a small part of one. `Cross-Agent Home Write` stops a session in one
+  agent home writing into another, however small the edit, since each agent's brain
+  is read back as instructions by that agent's own future sessions. Mirroring between
+  the agents' plugin repositories is untouched: those are code repositories, not
+  homes.
+
+### Changed
+- **Upgrade gains two every-run invariants** (not gated on this entry, so homes that
+  skip releases still converge): union any missing baseline `permissions.ask` entries
+  into project settings (fail-soft: when the operator's sandbox protects
+  `settings.json` from agent writes, surface the exact JSON as a `manual:` note
+  instead), and print the user-global auto-mode block when `~/.claude/settings.json`
+  has no `defaultMode` — the operator profile that reports permission-prompt fatigue.
+  Silent when the operator has made any explicit mode choice.
+- Init documents that `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` (Kevin's own
+  gap-filled quality default) disables feature-flag fetching and with it Claude
+  Code's *built-in* auto-mode default — sessions silently start Manual with nothing
+  on screen saying why. The explicit `defaultMode` line in the printed block is the
+  fix; dropping the traffic kill is not required.
+- **The upgrade skill is model-invocable.** A plain "upgrade kevin" or "apply the
+  update" now reaches it — the operator doesn't have to know `/agent-kevin:upgrade`.
+  No settings action: `Skill(agent-kevin:upgrade)` was already in the canonical
+  grant list (kept latent so the slash form never prompted). Sync still surfaces the
+  slash command instead of invoking it — upgrade chains sync at the end, so the
+  reverse would recurse.
+
+### Fixed
+- **Stray `curl_run` allow grants are retired.** `curl_run` is the one sanctioned
+  request-execution path in the `api-collections` skill and was never meant to be
+  pre-granted — the whole point is that it always prompts. Some homes carry it in
+  `permissions.allow` from earlier scaffolds or pack walks. The new `ask` entry
+  outranks `allow`, so the gate holds either way, but the leftover grant is dead
+  weight that misstates the home's audit trail (`settings.json` should read as an
+  accurate record of what auto-approves). The upgrade offers the removal.
+
+### Upgrade
+- `settings: mandatory` — union the baseline `permissions.ask` list into project
+  settings (outbound gates: push / PR create + merge / release / `curl_run`). The
+  init skill's Step 7 list is the source of truth; applied by the upgrade's built-in
+  invariant, so this line is documentation of what happened, not a separate action.
+- `settings: optional` — remove `mcp__plugin_agent-kevin_kevin__curl_run` from
+  `permissions.allow` when present: superseded by the `ask` entry above and contrary
+  to the never-pre-granted doctrine. Removal, so ask first with the diff; skip
+  silently when absent.
+- `manual: optional` — paste the printed auto-mode block (`permissions.defaultMode`,
+  the `Agent homes:` environment entry, two classifier `allow` sentences, two
+  soft-denies) into `~/.claude/settings.json`, then restart sessions and verify the
+  mode indicator says Auto. Keep `$defaults` in every array you set: omitting it
+  replaces that whole default list, discarding built-in rules. Review the result with
+  `claude auto-mode critique`, run from **outside** the agent home when that home
+  sets `CLAUDE_CODE_OAUTH_TOKEN` (a per-agent token shadows the credential the
+  subcommand needs, and the failure reads as an unrelated auth error). Reversible
+  with `claude auto-mode reset`. Tradeoff stated in the printed note: the
+  knowledge-tree exception lowers the classifier's Instruction Poisoning guard for
+  the agent's own memory paths.
+
+## [0.3.28] - 2026-08-20
+
+### Added
+- `standup` skill — your update in the three parts a standup actually has: what you
+  did in the last 24h (merged PRs, prod actions run by hand, investigations that left
+  no commit, tasks filed), what you're picking up next, and what's blocked with a
+  named owner. Derived from git, PRs, session transcripts and the task board rather
+  than asked for. Crosses the day boundary a standup does, flags older work a skipped
+  run may have left unsaid, and stays glanceable while you're presenting.
+  `/agent-kevin:standup 48` widens the window.
+- `find-session` skill — locate a past session by *what it worked on* (a branch, a PR
+  number, a worktree, a bug, a task id) and get its resume command back. Content
+  search over all transcript history, ranked by did-the-work signals rather than hit
+  count, so the session that merely mentioned a thing doesn't outrank the one that
+  fixed it. The companion to `where-am-i`: that one answers *when*, this one *what*.
+- README: **Running homes on different Claude accounts** — `CLAUDE_CODE_OAUTH_TOKEN`
+  per home outranks the single `/login` slot, so two homes can bill two subscriptions
+  at once. Covers minting with `claude setup-token`, why the token is the one
+  credential that belongs in `settings.local.json`, and the five gotchas (switch
+  `/login` between mints, restart to pick up the env block, launch from the home root,
+  nothing higher-precedence shadowing it, verify with `/status` + `/usage`).
+
+### Changed
+- **Sync's briefing auto-select is catch-up-aware.** It used to read the clock alone,
+  so a morning you never briefed silently became an evening brief at 3pm. Now it
+  checks whether a morning brief actually ran today: none yet and it's 3am–9pm → a
+  catch-up morning (even at 5pm); already ran, or past 9pm → evening. The header says
+  which was picked and why.
+- `where-am-i`'s description now points at `find-session` for content-shaped asks, so
+  "which session was fixing X" routes to the right skill.
+
+### Fixed
+- **The session radar no longer trusts file mtimes for recency.** Claude Code touches
+  open sessions' transcripts while they sit idle, so every live session read as "now"
+  and a bulk touch (a `git checkout`, a backfill) could rank a stale session as the
+  freshest. `minutes_ago` and the ordering now come from the transcript's last
+  embedded record.
+
+### Removed
+- `permission-check` skill, and the `permissions` report category it was the only
+  producer for — gone from the `report_write` enum, the dashboard's filter chips, and
+  the orphan-file sweep. A home that already holds `reports/permissions/` files keeps
+  them on disk and still lists any that made it into `reports/index.md`; they just
+  lose their filter chip.
+
+### Upgrade
+- `settings: mandatory` — add to `permissions.allow`: `Skill(agent-kevin:find-session)`,
+  `Skill(agent-kevin:standup)`. Both are model-invocable; without the grants Kevin
+  raises a confirm prompt every time it fires them.
+- `settings: optional` — `Skill(agent-kevin:permission-check)` is now a dead grant and
+  can be dropped from `permissions.allow`. Harmless if left.
+
 ## [0.3.27] - 2026-08-17
 
 ### Added
