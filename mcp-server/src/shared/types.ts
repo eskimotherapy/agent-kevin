@@ -2,10 +2,12 @@ import type { z } from 'zod';
 
 // ── Knowledge types ───────────────────────────────────────────────────
 
-/** A single text-bearing turn from a Claude Code transcript. */
+/** A single text-bearing turn from a harness transcript. */
 export interface TranscriptTurn {
   role: 'user' | 'assistant';
   text: string;
+  /** Model that produced an assistant turn, when the transcript records it. */
+  model?: string;
 }
 
 /** Kinds of feedback written to raw/user/feedback.md. */
@@ -109,6 +111,7 @@ export interface TaskFrontmatter {
   created: string;
   updated: string;
   due: string;
+  horizon: string;
   depends_on: string[];
   blocked_by: string;
   parent: string;
@@ -149,6 +152,7 @@ export interface CreateTaskOptions {
   type?: TaskType;
   labels?: string[];
   due?: string;
+  horizon?: string;
   depends_on?: string[];
   blocked_by?: string;
   parent?: string;
@@ -186,6 +190,8 @@ export interface ToolDef<Shape extends z.ZodRawShape = z.ZodRawShape> {
   name: string;
   description: string;
   inputSchema: Shape;
+  /** MCP `_meta` published with the tool; `anthropic/maxResultSizeChars` lifts Claude Code's per-result cap. */
+  meta?: Record<string, unknown>;
   handler: (args: z.infer<z.ZodObject<Shape>>) => Promise<unknown>;
 }
 

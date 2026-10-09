@@ -1,27 +1,53 @@
 /**
  * Per-session DYNAMIC context preamble.
  *
- * Static identity (SOUL, IDENTITY, USER, CLAUDE) and knowledge indexes are
- * loaded natively by Claude Code via `@-imports` inside `<HOME>/CLAUDE.md` —
- * no hook involvement needed when CC opens in (or under) AGENT_HOME.
+ * Static identity (SOUL, IDENTITY, USER, the AGENTS.md manual) and knowledge
+ * indexes are loaded natively by Claude Code via `@-imports` inside
+ * `<HOME>/.claude/CLAUDE.md` — no hook involvement needed when CC opens in (or
+ * under) AGENT_HOME.
  *
  * This hook only injects what CC can't know from files alone: today's date in
  * the user's timezone, the tail of yesterday's session log for continuity, and
  * recent git activity. Caps at ~10KB per CC's hook limit, but usually fits in
  * a few KB.
  */
-import { CONTEXT, extraGitRepos, FILES, FOLDERS, HOME_TIMEZONE, PLUGIN_VERSION, TIMEZONE } from '@/config';
+import {
+  AGENT_SLUG,
+  CONTEXT,
+  extraGitRepos,
+  FILES,
+  FOLDERS,
+  HOME_TIMEZONE,
+  operatingManualPath,
+  PLUGIN_NAME,
+  PLUGIN_VERSION,
+  TIMEZONE
+} from '@/config';
+import { followMove, historyStatus, restorePointer } from '@/home/history';
+import { checkHosts, hostIssues, requiredHosts } from '@/hosts';
+import type { Notice, NoticeFact, NoticeLevel } from '@/notices/notices';
+import { collectNotices } from '@/notices/notices';
 import { agentDisplayName } from '@/shared/agent-name';
+import { ANSI, paint } from '@/shared/banner';
+import { readCadence } from '@/shared/cadence';
+import { log as baseLog } from '@/shared/log';
+import { LEGACY_RUNTIME_DIR, RUNTIME_DIR } from '@/shared/naming';
+import { isInside } from '@/shared/paths';
+import { countOf } from '@/shared/utils';
+import { statusLineDrift } from '@/statusline/setting';
 import { getUpgradeStatus } from '@/version';
 import { execSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { basename, resolve } from 'node:path';
 import { FIRST_SESSION_HEADER_RE, SESSION_BLOCK_SEPARATOR_RE, TRAILING_SEPARATOR_RE } from './knowledge/session-format';
 
+const log = baseLog.session.with('context');
+
 export interface ManifestEntry {
   label: string;
-  status: 'loaded' | 'missing' | 'unavailable';
+  /** `off` is a choice the operator made (history not turned on), so it never raises the issue flag. */
+  status: 'loaded' | 'missing' | 'unavailable' | 'off';
   bytes: number;
   note?: string;
 }
@@ -184,10 +210,37 @@ const formatKB = (bytes: number) => `${(bytes / 1024).toFixed(1)}KB`;
 const STATUS_ICON: Record<ManifestEntry['status'], string> = {
   loaded: '✓',
   missing: '✗',
-  unavailable: '⚠'
+  unavailable: '⚠',
+  off: '○'
 };
 
-function renderBanner(entries: ManifestEntry[], contextBytes: number): string {
+/**
+ * Init leaves `welcome: "pending"` until the first session after relaunch has asked where to start.
+ */
+const welcomePending = (): boolean => readCadence().welcome === 'pending';
+
+const LEVEL_COLOR: Record<NoticeLevel, string> = { hint: ANSI.cyan, nudge: ANSI.yellow, alert: ANSI.red };
+const TONE_COLOR: Record<NonNullable<NoticeFact['tone']>, string> = { accent: ANSI.cyan, warn: ANSI.yellow };
+
+/**
+ * A text glyph rather than an emoji, so the level can color it; two spaces keep it in the emoji column.
+ */
+const noticeLine = (notice: Notice): string =>
+  [
+    `  ${paint(notice.icon, ANSI.bold, LEVEL_COLOR[notice.level])}  ${`${notice.label}:`.padEnd(11)}${paint(notice.title, ANSI.bold)}`,
+    ...notice.facts.map((fact) => paint(fact.text, ...(fact.tone ? [TONE_COLOR[fact.tone]] : []))),
+    paint(`run /${notice.command}`, ANSI.dim)
+  ].join(' · ');
+
+const welcomePart = (): string =>
+  [
+    '## First Session Since Init',
+    '',
+    `The operator just set this home up and relaunched. On their first message, read \`${resolve(FOLDERS.ROOT, 'skills', 'init', 'references', 'welcome.md')}\` and follow it: it asks where to start, with the roadmap first. Its commands run from the plugin root, \`${FOLDERS.ROOT}\`.`,
+    'If that first message is a concrete task, do the task, then run the welcome at the end of the same turn.'
+  ].join('\n');
+
+function renderBanner(entries: ManifestEntry[], contextBytes: number, notices: readonly Notice[]): string {
   const labelWidth = Math.max(...entries.map((e) => e.label.length), 12);
   const sizeWidth = Math.max(...entries.map((e) => formatKB(e.bytes).length));
   const lines = entries.map((e) => {
@@ -202,12 +255,9 @@ function renderBanner(entries: ManifestEntry[], contextBytes: number): string {
     `  📁 Projects:  ${FOLDERS.PROJECTS}`,
     `  📚 Context  · ${formatKB(contextBytes)}`
   ];
-  const upgrade = getUpgradeStatus();
-  if (upgrade.state === 'pending') {
-    const n = upgrade.releasesBehind;
-    head.splice(1, 0, `  ⬆️ Upgrade:   run /agent-kevin:upgrade (${n} release${n === 1 ? '' : 's'} behind)`);
-  } else if (upgrade.state === 'onboard') {
-    head.splice(1, 0, '  ⬆️ Upgrade:   run /agent-kevin:upgrade to enable update tracking');
+  head.splice(1, 0, ...notices.map(noticeLine));
+  if (welcomePending()) {
+    head.splice(1, 0, "  👋 Welcome:   first session, say hi and I'll suggest where to start");
   }
   return [...head, ...lines].join('\n');
 }
@@ -216,6 +266,54 @@ export interface AssembledContext {
   context: string;
   banner: string;
   hasIssues: boolean;
+}
+
+/**
+ * The knowledge lane says why history is missing instead of a bare ⚠, when the knowledge folder
+ * lives in the home. A home with a remote, or one inside a larger project, keeps the plain log.
+ */
+function homeHistoryLane(plain: ManifestEntry, restored: boolean): ManifestEntry {
+  if (!isInside(FOLDERS.KNOWLEDGE, FOLDERS.HOME)) {
+    return plain;
+  }
+  const history = historyStatus(FOLDERS.HOME);
+  const turnOn = `run /${PLUGIN_NAME}:history`;
+  switch (history.state) {
+    case 'off':
+      return { ...plain, status: 'off', note: `off · ${turnOn}` };
+    case 'git-missing':
+      return { ...plain, status: 'unavailable', note: 'git not installed' };
+    case 'pointer-missing':
+      return { ...plain, status: 'unavailable', note: `link missing · ${turnOn}` };
+    case 'history-missing':
+      return { ...plain, status: 'unavailable', note: `folder missing · ${turnOn}` };
+    case 'on':
+      if (!history.lastCommit) {
+        return { ...plain, status: 'unavailable', note: `no snapshots yet · ${turnOn}` };
+      }
+      if (history.homeSyncedBy) {
+        return { ...plain, status: 'unavailable', note: `inside a synced folder · ${turnOn}` };
+      }
+      return restored && plain.note ? { ...plain, note: `${plain.note} · link restored` } : plain;
+    case 'managed-by-you':
+      return plain;
+  }
+}
+
+/**
+ * A synced folder can delete the one-line `.git` pointer while the history it points at survives;
+ * put it back before the git lane reads it. Only the SessionStart payload does this, never the
+ * status screen.
+ */
+function healHistoryLink(): boolean {
+  try {
+    const restored = restorePointer(FOLDERS.HOME);
+    followMove(FOLDERS.HOME);
+    return restored;
+  } catch (err) {
+    log.error('history link not restored', err);
+    return false;
+  }
 }
 
 interface GatheredContext {
@@ -232,7 +330,7 @@ interface GatheredContext {
  * `contextManifest` (which exposes the structured manifest for the status
  * screen) so the two never drift.
  */
-async function gatherContext(): Promise<GatheredContext> {
+async function gatherContext(restoredHistory = false): Promise<GatheredContext> {
   const tail = await lastSessionTail(CONTEXT.SESSION_TAIL_BYTES);
   const reports = await todaysReports(CONTEXT.REPORTS_BYTES);
 
@@ -244,28 +342,40 @@ async function gatherContext(): Promise<GatheredContext> {
     timeZone: TIMEZONE
   });
 
-  const repos: { label: string; path: string }[] = [
-    { label: 'knowledge', path: FOLDERS.KNOWLEDGE },
-    ...extraGitRepos().map((path) => ({ label: basename(path), path }))
+  // Inside the home, the knowledge log is the home's own history, so it reads as that.
+  const homeHistory = isInside(FOLDERS.KNOWLEDGE, FOLDERS.HOME);
+  const repos: { label: string; lane: string; unit: string; path: string }[] = [
+    {
+      label: homeHistory ? 'history' : 'knowledge',
+      lane: homeHistory ? 'history' : 'git: knowledge',
+      unit: homeHistory ? 'snapshot' : 'commit',
+      path: FOLDERS.KNOWLEDGE
+    },
+    ...extraGitRepos().map((path) => ({ label: basename(path), lane: `git: ${basename(path)}`, unit: 'commit', path }))
   ];
   const gitLogs = repos.map((repo) => ({
     ...repo,
     output: recentGitLog(repo.path)
   }));
 
+  const [knowledgeGit, ...extraGit] = gitLogs.map(
+    (log): ManifestEntry => ({
+      label: log.lane,
+      status: log.output ? 'loaded' : 'unavailable',
+      bytes: log.output?.length ?? 0,
+      note: log.output ? countOf(log.output.split('\n').length, log.unit) : undefined
+    })
+  );
   const entries: ManifestEntry[] = [
     tail.entry,
     reports.entry,
-    ...gitLogs.map((log) => ({
-      label: `git: ${log.label}`,
-      status: (log.output ? 'loaded' : 'unavailable') as ManifestEntry['status'],
-      bytes: log.output?.length ?? 0,
-      note: log.output ? `${log.output.split('\n').length} commits` : undefined
-    }))
+    ...(knowledgeGit ? [homeHistoryLane(knowledgeGit, restoredHistory)] : []),
+    ...extraGit
   ];
 
   const traveling = HOME_TIMEZONE && HOME_TIMEZONE !== TIMEZONE ? ` — ✈️ traveling (home: ${HOME_TIMEZONE})` : '';
   const parts: string[] = [`## Today\n${dateStr} (${TIMEZONE})${traveling}`];
+  if (welcomePending()) parts.push(welcomePart());
   if (tail.content) parts.push(`## Last Session Memory (archived — not this conversation)\n\n${tail.content}`);
   if (reports.content) parts.push(`## Today's Reports\n\n${reports.content}`);
 
@@ -273,7 +383,6 @@ async function gatherContext(): Promise<GatheredContext> {
     .filter((log) => log.output)
     .map((log) => `### ${log.label}\n\n\`\`\`\n${log.output}\n\`\`\``);
   if (gitSections.length > 0) parts.push(`## Recent Git Activity\n\n${gitSections.join('\n\n')}`);
-
 
   const stranded = unresolvedPlaceholders();
   if (stranded.length > 0) {
@@ -299,6 +408,72 @@ async function gatherContext(): Promise<GatheredContext> {
     );
   }
 
+  const layout = manualLayoutIssues();
+  if (layout.length > 0) {
+    entries.push({ label: 'manual layout', status: 'unavailable', bytes: 0, note: 'needs upgrade' });
+    parts.push(
+      [
+        '## ⚠️ Operating manual layout',
+        '',
+        ...layout.map((line) => `- ${line}`),
+        '',
+        '**Report this to the operator.** Do not move or delete the files yourself; the upgrade',
+        'backs up, verifies, and rolls back, and a by-hand move has none of that.'
+      ].join('\n')
+    );
+  }
+
+  // A session still on the pre-0.7.0 plugin writes to the legacy folder after the upgrade moved it.
+  if (basename(FOLDERS.DATA) === RUNTIME_DIR && existsSync(resolve(FOLDERS.HOME, LEGACY_RUNTIME_DIR))) {
+    entries.push({ label: 'data folder', status: 'unavailable', bytes: 0, note: `${LEGACY_RUNTIME_DIR}/ is back` });
+    parts.push(
+      [
+        '## ⚠️ Two data folders',
+        '',
+        `\`${LEGACY_RUNTIME_DIR}/\` exists beside \`${RUNTIME_DIR}/\`, which is the one in use. A session still running the`,
+        'plugin from before the move wrote there after the upgrade, so whatever it saved (often the compile',
+        'cursor `knowledge.json` or `cadence.json`) is not being read.',
+        '',
+        `**Report this to the operator.** They close that session, compare what is in \`${LEGACY_RUNTIME_DIR}/\`, and`,
+        `move anything newer into \`${RUNTIME_DIR}/\` before removing it. Do not move or delete it yourself.`
+      ].join('\n')
+    );
+  }
+
+  // A due upgrade re-points the footer itself, and the banner's upgrade line already says to run it.
+  const statusLine =
+    getUpgradeStatus().state === 'current'
+      ? statusLineDrift(resolve(FOLDERS.HOME, '.claude'), resolve(FOLDERS.ROOT, 'bin', AGENT_SLUG))
+      : undefined;
+  if (statusLine) {
+    entries.push({ label: 'status line', status: 'unavailable', bytes: 0, note: 'needs upgrade' });
+    parts.push(
+      [
+        '## ⚠️ Status line',
+        '',
+        `- ${statusLine}`,
+        '',
+        '**Report this to the operator.** The upgrade re-points the entry from the plugin that is',
+        'actually loaded; a by-hand edit of `settings.json` is what the sandbox exists to prevent.'
+      ].join('\n')
+    );
+  }
+
+  const hosts = hostIssues(checkHosts(requiredHosts(FOLDERS.HOME)));
+  if (hosts.length > 0) {
+    entries.push({ label: 'host versions', status: 'unavailable', bytes: 0, note: 'update the host' });
+    parts.push(
+      [
+        '## ⚠️ Host versions',
+        '',
+        ...hosts.map((line) => `- ${line}`),
+        '',
+        '**Report this to the operator.** The plugin carries no compatibility shims for older hosts;',
+        'init and upgrade refuse to run until the host is updated.'
+      ].join('\n')
+    );
+  }
+
   return { dateStr, entries, parts };
 }
 
@@ -316,26 +491,60 @@ async function gatherContext(): Promise<GatheredContext> {
  * a token added later is caught without anyone remembering to update this.
  */
 const unresolvedPlaceholders = (): string[] => {
-  const files = [FILES.CLAUDE, FILES.CLAUDE_LOCAL, FILES.SOUL, FILES.IDENTITY, FILES.USER];
+  const files = [operatingManualPath(), FILES.CLAUDE, FILES.SOUL, FILES.IDENTITY, FILES.USER];
   return files.flatMap((file) => {
     try {
       const found = [...readFileSync(file, 'utf-8').matchAll(/\{\{[A-Z][A-Z0-9_]*\}\}/g)].map((match) => match[0]);
       return found.length > 0 ? [`${basename(file)}: ${[...new Set(found)].join(', ')}`] : [];
     } catch {
-      return []; // absent file — normal (CLAUDE.local.md usually, USER.md pre-init)
+      return []; // absent file — normal (the bridge before migration, USER.md pre-init)
     }
   });
 };
 
-export async function assembleContext(): Promise<AssembledContext> {
-  const { entries, parts } = await gatherContext();
+/**
+ * Layout states the 0.4.0 manual migration can leave behind when interrupted, or an
+ * operator can create by hand — each one means Claude Code loads the wrong thing at
+ * session start, so it is worth a line in the banner every session until fixed.
+ */
+const manualLayoutIssues = (): string[] => {
+  if (!existsSync(FILES.AGENTS)) return [];
+  const issues: string[] = [];
+  if (!existsSync(FILES.CLAUDE)) {
+    issues.push(
+      `\`.claude/CLAUDE.md\` is missing, so Claude Code loads neither the manual nor the identity stack — run \`/${PLUGIN_NAME}:upgrade\` to write the bridge`
+    );
+  }
+  try {
+    if (/^## Memory Routing\s*$/m.test(readFileSync(FILES.CLAUDE_ROOT, 'utf-8'))) {
+      issues.push(
+        `the root \`CLAUDE.md\` is still the pre-0.4.0 operating manual, so the manual loads twice — run \`/${PLUGIN_NAME}:upgrade\` to move it aside`
+      );
+    }
+  } catch {
+    // no root CLAUDE.md — the normal state
+  }
+  return issues;
+};
+
+/**
+ * `promptRow: true` when a prompt row draws nudges and alerts, so the banner keeps only hints.
+ */
+export async function assembleContext({ promptRow = false }: { promptRow?: boolean } = {}): Promise<AssembledContext> {
+  // Started first so its file reads overlap the git calls gathering does.
+  const pendingNotices = collectNotices().catch((err: unknown) => {
+    log.error('notices skipped', err);
+    return [];
+  });
+  const { entries, parts } = await gatherContext(healHistoryLink());
 
   let context = parts.join('\n\n---\n\n');
   if (context.length > CONTEXT.MAX_CHARS) {
     context = context.slice(0, CONTEXT.MAX_CHARS) + '\n\n...(truncated)';
   }
-  const banner = renderBanner(entries, context.length);
-  const hasIssues = entries.some((e) => e.status !== 'loaded');
+  const notices = (await pendingNotices).filter((notice) => !promptRow || notice.level === 'hint');
+  const banner = renderBanner(entries, context.length, notices);
+  const hasIssues = entries.some((entry) => entry.status !== 'loaded' && entry.status !== 'off');
   return { context, banner, hasIssues };
 }
 

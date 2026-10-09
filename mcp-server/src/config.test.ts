@@ -8,13 +8,15 @@
  *    test file could point a suite at the operator's real brain and have it write session
  *    captures there.
  * 2. `process.env` is read in one place. See the second describe block.
+ * 3. The agent's names derive from one constant, so they must match what ships under them.
  *
  * `AGENT_HOME` mutations here stay synchronous (no awaits) so they can't interleave with the
  * other suites that share `process.env` — same discipline as `shared/env.test.ts`.
  */
 import { describe, expect, test } from 'bun:test';
-import { FILES, FOLDERS } from '@/config';
-import { readdirSync, readFileSync } from 'node:fs';
+import { AGENT_SLUG, FILES, FOLDERS, PLUGIN_NAME } from '@/config';
+import { pluginName } from '@/shared/naming';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const PROBE = '/tmp/kevin-config-probe';
@@ -35,7 +37,7 @@ describe('config path resolution', () => {
     const before = FOLDERS.SESSIONS;
     withHome(PROBE, () => {
       expect(FOLDERS.SESSIONS).toBe(`${PROBE}/knowledge/raw/sessions`);
-      expect(FOLDERS.DATA).toBe(`${PROBE}/.kevin`);
+      expect(FOLDERS.DATA).toBe(`${PROBE}/.state`);
     });
     expect(FOLDERS.SESSIONS).toBe(before);
   });
@@ -43,7 +45,7 @@ describe('config path resolution', () => {
   test('FILES follows it too, including the paths that get written to', () => {
     withHome(PROBE, () => {
       expect(FILES.SESSION_INDEX).toBe(`${PROBE}/knowledge/raw/sessions/index.json`);
-      expect(FILES.KNOWLEDGE_STATE).toBe(`${PROBE}/.kevin/knowledge.json`);
+      expect(FILES.KNOWLEDGE_STATE).toBe(`${PROBE}/.state/knowledge.json`);
       expect(FILES.SOUL).toBe(`${PROBE}/SOUL.md`);
     });
   });
@@ -64,16 +66,16 @@ describe('config path resolution', () => {
  * Convention guard: `process.env` is read in exactly one place — `shared/env.ts`, which exposes
  * `env()` / `dbConnections()` / `scrubValues()` to the rest of the codebase. That module
  * self-loads the home's `secrets/.env` before any read, so secrets loading is order-independent
- * instead of depending on which file imported config first. Three modules are exempt, all of
+ * instead of depending on which file imported config first. Four modules are exempt, all of
  * them BELOW that gate: `shared/naming.ts` owns the shared/override resolution rule the
- * gate is built from; `shared/log.ts` is a logger that must stay off the secrets path; and
+ * gate is built from; `shared/settings-env.ts` hydrates env from settings before the home resolves; `shared/log.ts` is a logger that must stay off the secrets path; and
  * `test.ts` pins `AGENT_HOME` before any module loads, since importing `@/shared/env` there
  * would self-load secrets from the un-pinned home — the exact thing it exists to prevent. The
  * `...process.env` spread (forwarding the env to a spawned child) is allowed everywhere — only
  * value reads (`process.env.X` / `process.env[x]`) are banned. See shared/env.ts.
  */
 const SRC = resolve(import.meta.dir);
-const ALLOWED = new Set(['shared/naming.ts', 'shared/env.ts', 'shared/log.ts', 'test.ts']);
+const ALLOWED = new Set(['shared/naming.ts', 'shared/env.ts', 'shared/settings-env.ts', 'shared/log.ts', 'test.ts']);
 
 const sourceFiles = readdirSync(SRC, { recursive: true, encoding: 'utf-8' })
   .filter((path) => path.endsWith('.ts') && !path.endsWith('.test.ts') && !path.includes('generated/'))
@@ -89,5 +91,29 @@ describe('process.env is consolidated into shared/env.ts', () => {
       offenders,
       `Read env via @/shared/env (env()/dbConnections()) instead of process.env in: ${offenders.join(', ')}`
     ).toEqual([]);
+  });
+});
+
+describe("the agent's names", () => {
+  // The checkout itself, not FOLDERS.ROOT, which AGENT_PLUGIN_ROOT can point at another install.
+  const checkout = resolve(import.meta.dir, '..', '..');
+  const json = (...parts: string[]): Record<string, unknown> =>
+    JSON.parse(readFileSync(resolve(checkout, ...parts), 'utf-8')) as Record<string, unknown>;
+
+  test('the plugin name is every manifest name', () => {
+    expect(PLUGIN_NAME).toBe(pluginName());
+    expect(json('.claude-plugin', 'plugin.json').name).toBe(PLUGIN_NAME);
+    expect(json('.codex-plugin', 'plugin.json').name).toBe(PLUGIN_NAME);
+    expect(json('mods', '.claude-plugin', 'plugin.json').name).toBe(PLUGIN_NAME);
+  });
+
+  test("the slug names the CLI and the agent's own MCP server in the manifest", () => {
+    expect(existsSync(resolve(checkout, 'bin', AGENT_SLUG))).toBe(true);
+    expect(Object.keys(json('.claude-plugin', 'plugin.json').mcpServers as object)).toContain(AGENT_SLUG);
+  });
+
+  test("the mods' state contract is keyed by the plugin name", () => {
+    const contract = readFileSync(resolve(checkout, 'mods', 'types', 'index.d.ts'), 'utf-8');
+    expect(contract).toMatch(new RegExp(`['"]${PLUGIN_NAME}['"]\\s*:\\s*\\{`));
   });
 });

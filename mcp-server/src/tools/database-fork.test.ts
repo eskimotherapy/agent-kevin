@@ -8,6 +8,7 @@ import {
   removeEnvLine,
   upsertEnvLine
 } from '@/tools/database-fork';
+import { agentKeyName } from '@/shared/naming';
 
 describe('quoteIdent', () => {
   test('wraps a plain name in double quotes', () => {
@@ -23,11 +24,11 @@ describe('quoteIdent', () => {
 
 describe('deriveForkName', () => {
   test('slugifies the branch and prefixes the source DB', () => {
-    expect(deriveForkName('acme', 'basem/ac-002-shared-db')).toBe('acme_basem_ac_002_shared_db');
+    expect(deriveForkName('acme', 'alex/ac-002-shared-db')).toBe('acme_alex_ac_002_shared_db');
   });
 
   test('keeps a hyphenated source name verbatim in the prefix', () => {
-    expect(deriveForkName('acme-db', 'basem/feature-redemption')).toBe('acme-db_basem_feature_redemption');
+    expect(deriveForkName('acme-db', 'alex/feature-redemption')).toBe('acme-db_alex_feature_redemption');
   });
 
   test('collapses runs of non-alphanumerics and trims edges', () => {
@@ -106,14 +107,14 @@ describe('configuredDatabases', () => {
 
   test('collects the pinned database of every configured connection, either spelling', () => {
     setEnv('AGENT_DB_APP', 'postgres://u:p@localhost:5432/app');
-    setEnv('KEVIN_DB_ANALYTICS', 'postgres://u:p@remote:5432/analytics');
+    setEnv(`${agentKeyName('DB_ANALYTICS')}`, 'postgres://u:p@remote:5432/analytics');
     const dbs = configuredDatabases();
     expect(dbs.has('app')).toBe(true);
     expect(dbs.has('analytics')).toBe(true);
   });
 
   test('skips a connection that pins no database', () => {
-    setEnv('KEVIN_DB_NODB', 'postgres://u:p@localhost:5432');
+    setEnv(`${agentKeyName('DB_NODB')}`, 'postgres://u:p@localhost:5432');
     expect(configuredDatabases().has('')).toBe(false);
   });
 });

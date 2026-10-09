@@ -12,10 +12,10 @@
  * `AGENT_LOG_FILE` (or this agent's `<AGENT>_LOG_FILE`); disable file output
  * entirely with `=off`. Its only import is `shared/naming.ts`, which is
  * side-effect-free — never `@/config` or `@/shared/env`, whose import loads the
- * home's secrets. Naming lookups are wrapped: a broken manifest or a malformed
- * runtime-dir override degrades to the shared names, because logging must never
- * be the thing that crashes a caller. The env gate writes the resolved home back
- * to `AGENT_HOME`, which covers the default path below.
+ * home's secrets. Naming lookups are wrapped: a broken manifest degrades to the
+ * shared names, because logging must never be the thing that crashes a caller.
+ * The env gate writes the resolved home back to `AGENT_HOME`, which covers the
+ * default path below.
  *
  * File output rotates when it crosses MAX_LOG_BYTES (5MB) to a timestamped
  * sibling (`app.20260523-160300.log`). No auto-delete — operator prunes
@@ -32,7 +32,7 @@
  *   - any env value listed in SENSITIVE_KEYS is replaced with [REDACTED]
  *   - any literal Bearer token / JWT pattern is masked
  */
-import { RUNTIME_DIR_DEFAULT, resolveEnv, runtimeDirName } from '@/shared/naming';
+import { ownDataDir, resolveEnv } from '@/shared/naming';
 import { appendFileSync, existsSync, mkdirSync, renameSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -42,15 +42,6 @@ const readEnv = (key: string): string | undefined => {
     return resolveEnv(key);
   } catch {
     return process.env[key]?.trim() || undefined;
-  }
-};
-
-/** `runtimeDirName` that can't throw — a malformed override degrades to the default. */
-const runtimeDir = (): string => {
-  try {
-    return runtimeDirName();
-  } catch {
-    return RUNTIME_DIR_DEFAULT;
   }
 };
 
@@ -71,7 +62,7 @@ let minLevel: Level = ((readEnv('AGENT_LOG_LEVEL') ?? process.env.LOG_LEVEL) as 
 const MAX_LOG_BYTES = 5 * 1024 * 1024;
 
 /**
- * Resolved at first write to avoid forcing a circular import on `@/config`
+ * Resolved at write time, not imported from `@/config`, to avoid a circular import
  * (which would drag the whole FOLDERS tree into hook scripts that just want
  * to log a line). `AGENT_LOG_FILE` tells us where to write; `=off` disables.
  */
@@ -84,16 +75,19 @@ function resolveLogFile(): string | null {
   // server's resolution (the env gate canonicalizes it even when a per-agent
   // override supplied the home); cwd stands in when nothing set it.
   //
-  // Either way the data dir must ALREADY exist — the logger never creates it.
-  // That dir is what marks a directory as this agent's home, so a logger that
-  // scaffolds it forges the marker every guard reads: point <AGENT>_HOME at a
-  // typo or at a sibling agent's home, and the first refused command writes a
-  // log there, after which the same command is allowed and operates on that
-  // tree. A hook firing in a foreign repo has the same shape. stderr still
-  // carries every line; file output waits for a home that genuinely exists.
-  const dir = runtimeDir();
-  const home = readEnv('AGENT_HOME')?.replace(/\/$/, '') ?? process.cwd();
-  return existsSync(resolve(home, dir)) ? resolve(home, dir, 'logs', 'app.log') : null;
+  // Either way the home must ALREADY carry a HOME_MARKER_FILES state file —
+  // the logger never scaffolds anything. The bare data dir is not enough: the
+  // logger itself once created `.kevin/logs/` under a cwd-fallback home, which
+  // planted the very dir every guard read as the marker, so a hook firing in a
+  // foreign repo turned that repo into "the home" and captured sessions into
+  // it. stderr still carries every line; file output waits for a home that
+  // genuinely exists, and is this plugin's.
+  try {
+    const dataDir = ownDataDir(readEnv('AGENT_HOME')?.replace(/\/$/, '') ?? process.cwd());
+    return dataDir ? resolve(dataDir, 'logs', 'app.log') : null;
+  } catch {
+    return null; // a broken manifest can't confirm the home — stderr only
+  }
 }
 
 /** Env-var names whose values must never appear verbatim in any log line. */
@@ -161,16 +155,15 @@ function serializeMeta(meta: unknown): string {
 
 // ── Emit ──────────────────────────────────────────────────────────────
 
-let cachedLogFile: string | null | undefined;
-
+// Resolved per write, never cached: the 0.7.0 upgrade moves the data dir under a running server.
 function writeToFile(line: string): void {
-  if (cachedLogFile === undefined) cachedLogFile = resolveLogFile();
-  if (cachedLogFile === null) return;
+  const logFile = resolveLogFile();
+  if (logFile === null) return;
   try {
-    const dir = cachedLogFile.slice(0, cachedLogFile.lastIndexOf('/'));
+    const dir = logFile.slice(0, logFile.lastIndexOf('/'));
     if (dir && !existsSync(dir)) mkdirSync(dir, { recursive: true });
-    rotateIfNeeded(cachedLogFile);
-    appendFileSync(cachedLogFile, line + '\n');
+    rotateIfNeeded(logFile);
+    appendFileSync(logFile, line + '\n');
   } catch {
     // best-effort file write — never crash the caller
   }
@@ -242,6 +235,5 @@ export const log = {
   knowledge: createLogger('📚 knowledge'),
   tasks: createLogger('📋 tasks'),
   session: createLogger('🪝 session'),
-  tools: createLogger('🔧 tools'),
-  mcp: createLogger('🛰 mcp')
+  tools: createLogger('🔧 tools')
 };

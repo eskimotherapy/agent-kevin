@@ -1,57 +1,79 @@
-import { describe, expect, test } from 'bun:test';
-import { RUNTIME_DIR_DEFAULT, agentEnvPrefix, agentKeyName, runtimeDirName } from './naming';
-
-// Synchronous assertions (no awaits) so these process.env mutations never
-// interleave with the other suites that share it.
-
-/** Run `fn` with `vars` applied to process.env, restoring every one after. */
-const withEnv = <T>(vars: Record<string, string>, fn: () => T): T => {
-  const originals = Object.keys(vars).map((key) => [key, process.env[key]] as const);
-  Object.assign(process.env, vars);
-  try {
-    return fn();
-  } finally {
-    for (const [key, original] of originals) {
-      if (original === undefined) {
-        delete process.env[key];
-      } else {
-        process.env[key] = original;
-      }
-    }
-  }
-};
+import { afterAll, describe, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { resolve } from 'node:path';
+import {
+  LEGACY_RUNTIME_DIR,
+  RUNTIME_DIR,
+  agentEnvPrefix,
+  agentKeyName,
+  dataDirOf,
+  ownDataDir,
+  pluginName
+} from './naming';
 
 describe('agentEnvPrefix', () => {
-  // The one place the fork name is asserted — every other test builds key names
-  // from the prefix, so a fork updates this line and nothing else.
+  // The fork seam, asserted in one place — every other test builds key names
+  // from the prefix and the runtime dir from the constant, so a fork updates
+  // these lines and nothing else.
   test('derives KEVIN_ from this plugin manifest (agent-kevin)', () => {
     expect(agentEnvPrefix()).toBe('KEVIN_');
     expect(agentKeyName('CODE_PATH')).toBe('KEVIN_CODE_PATH');
   });
+
+  test("this agent's data dir is .state, moved from .kevin", () => {
+    expect(RUNTIME_DIR).toBe('.state');
+    expect(LEGACY_RUNTIME_DIR).toBe('.kevin');
+  });
 });
 
-describe('runtimeDirName', () => {
-  test('defaults to .kevin and honors the AGENT_RUNTIME_DIR override', () => {
-    expect(runtimeDirName()).toBe(RUNTIME_DIR_DEFAULT);
-    withEnv({ AGENT_RUNTIME_DIR: '.workspace' }, () => {
-      expect(runtimeDirName()).toBe('.workspace');
+describe('ownDataDir', () => {
+  const homes: string[] = [];
+  const homeWith = (dirs: Record<string, string>): string => {
+    const home = realpathSync(mkdtempSync(resolve(tmpdir(), 'kevin-datadir-')));
+    homes.push(home);
+    Object.entries(dirs).forEach(([dir, versionJson]) => {
+      mkdirSync(resolve(home, dir), { recursive: true });
+      writeFileSync(resolve(home, dir, 'version.json'), versionJson);
     });
+    return home;
+  };
+  const ours = JSON.stringify({ plugin: pluginName() });
+  const other = JSON.stringify({ plugin: 'agent-other' });
+  const unrecorded = JSON.stringify({ templateVersion: '0.6.4' });
+  afterAll(() => homes.forEach((home) => rmSync(home, { recursive: true, force: true })));
+
+  test('a .state recording this plugin is the data dir', () => {
+    const home = homeWith({ [RUNTIME_DIR]: ours });
+    expect(ownDataDir(home)).toBe(resolve(home, RUNTIME_DIR));
   });
 
-  test("this agent's own spelling beats the shared AGENT_RUNTIME_DIR", () => {
-    withEnv({ AGENT_RUNTIME_DIR: '.workspace', [agentKeyName('RUNTIME_DIR')]: '.kevin-own' }, () => {
-      expect(runtimeDirName()).toBe('.kevin-own');
-    });
+  // The shared name proves nothing on its own: any agent or tool could have made it.
+  test("an unrecorded or foreign .state is never this agent's", () => {
+    expect(ownDataDir(homeWith({ [RUNTIME_DIR]: unrecorded }))).toBeUndefined();
+    expect(ownDataDir(homeWith({ [RUNTIME_DIR]: other }))).toBeUndefined();
   });
 
-  // The value is joined onto HOME to locate the deny-gated secrets store, so a
-  // path here would walk that store (and every guard keyed on it) out of the home.
-  test.each(['/tmp/elsewhere', '../escape', '.', '..', '.kevin/secrets'])(
-    'refuses the path-shaped override %p',
-    (bad) => {
-      withEnv({ AGENT_RUNTIME_DIR: bad }, () => {
-        expect(() => runtimeDirName()).toThrow(/bare folder name/);
-      });
-    }
-  );
+  test('a legacy dir counts recorded or not, but never when it records another plugin', () => {
+    const legacyHome = homeWith({ [LEGACY_RUNTIME_DIR]: unrecorded });
+    expect(ownDataDir(legacyHome)).toBe(resolve(legacyHome, LEGACY_RUNTIME_DIR));
+    expect(ownDataDir(homeWith({ [LEGACY_RUNTIME_DIR]: ours }))).toBeDefined();
+    expect(ownDataDir(homeWith({ [LEGACY_RUNTIME_DIR]: other }))).toBeUndefined();
+  });
+
+  test('.state wins over a legacy dir left beside it', () => {
+    const home = homeWith({ [RUNTIME_DIR]: ours, [LEGACY_RUNTIME_DIR]: unrecorded });
+    expect(ownDataDir(home)).toBe(resolve(home, RUNTIME_DIR));
+  });
+
+  test('a home not yet moved keeps its legacy dir even beside a foreign .state', () => {
+    const home = homeWith({ [RUNTIME_DIR]: other, [LEGACY_RUNTIME_DIR]: unrecorded });
+    expect(dataDirOf(home)).toBe(resolve(home, LEGACY_RUNTIME_DIR));
+  });
+
+  test('a home with no data dir yet writes to .state', () => {
+    const home = homeWith({});
+    expect(ownDataDir(home)).toBeUndefined();
+    expect(dataDirOf(home)).toBe(resolve(home, RUNTIME_DIR));
+  });
 });

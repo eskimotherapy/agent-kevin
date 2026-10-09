@@ -11,6 +11,7 @@
  * through repoRelative()/tildify so absolute machine paths never leak.
  */
 import {
+  AGENT_SLUG,
   FILES,
   FOLDERS,
   HOME_TIMEZONE,
@@ -21,10 +22,16 @@ import {
   TIMEZONE
 } from '@/config';
 import { contextManifest, type ManifestEntry } from '@/context';
+import { type HistoryState, historyStatus, type LastCommit } from '@/home/history';
+import { HOST_FLOORS } from '@/hosts';
+import { listInboxFiles } from '@/knowledge/utils';
+import { readLedger } from '@/notices/ledger';
 import { type ChangelogEntry, getUpgradeStatus, parseChangelog, type UpgradeState } from '@/version';
-import { nowISO, nowTime, offsetFor, todayDate } from '@/shared/date';
+import { readCadence } from '@/shared/cadence';
+import { nowISO, nowTime, todayDate } from '@/shared/date';
 import { agentDisplayName } from '@/shared/agent-name';
 import { agentKeyName } from '@/shared/naming';
+import { routerPlaybooks } from '@/shared/playbooks';
 import { env } from '@/shared/env';
 import {
   composeMetaBox,
@@ -40,7 +47,10 @@ import { resolveTasks } from '@/tasks/resolve';
 import { TOOL_MODULES } from '@/tools/modules';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { relative, resolve } from 'node:path';
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { MOD_FEATURES, type ModFeature } from '../../../mods/shared/catalog';
+import { collectFocusView } from './focus';
+import type { FocusView } from './focus-data';
 
 export interface SettingsLayer {
   label: string;
@@ -83,7 +93,7 @@ export interface ReportRef {
   category: string;
 }
 
-/** The most recent radar (where-am-i) digest, pre-rendered to HTML for the
+/** The most recent radar digest, pre-rendered to HTML for the
  *  Sessions page Radar tab. Null when no radar report exists yet. */
 export interface RadarLatest {
   date: string;
@@ -120,6 +130,8 @@ export interface SkillInfo {
   custom: boolean;
   /** True when the model may auto-invoke it (no `disable-model-invocation`). */
   auto: boolean;
+  /** Playbooks a router skill routes to; empty for a single-purpose skill. */
+  playbooks: string[];
 }
 
 export interface DbConnectionInfo {
@@ -261,7 +273,7 @@ export interface StaticImport {
   bytes: number;
   present: boolean;
   group: ContextGroup;
-  /** Which CLAUDE.md layer this instruction source comes from, when relevant —
+  /** Which instructions layer this source comes from, when relevant —
    *  user (`~/.claude`), project (HOME), or local (`CLAUDE.local.md`). */
   level?: 'user' | 'project' | 'local';
 }
@@ -296,6 +308,8 @@ export interface ProjectLoad {
   description: string;
   /** HOME-relative path to the project's own roadmap.html; '' when it has none. */
   roadmap: string;
+  /** HOME-relative path to the project's own focus.html; '' when it has none. */
+  focus: string;
 }
 
 export interface TaskRef {
@@ -318,6 +332,14 @@ export interface TaskRef {
 export interface HookEntry {
   event: string;
   command: string;
+}
+
+export interface ModsInfo {
+  features: readonly ModFeature[];
+  /** The Claude Code version mods need. */
+  floor: string;
+  /** The plugin version and local date the notices row last fetched notices: proof the module loads here. */
+  lastSeen: { version: string; date: string } | null;
 }
 
 export interface SurfaceLink {
@@ -345,9 +367,8 @@ export interface StatusSnapshot {
     /** Full ISO-8601 with tz offset for the render moment — the client uses it
      *  to compute snapshot age and warn when a sync is overdue. */
     generatedAt: string;
-    /** ISO-8601 of the newest briefings-category report (flywheel / morning /
-     *  evening) — the last heavy refresh, distinct from the dashboard re-render
-     *  that fires on every task mutation. '' when no briefing exists yet. */
+    /** ISO-8601 sync stamp from cadence.json, distinct from the dashboard
+     *  re-render that fires on every task mutation. '' before the first sync. */
     lastSync: string;
     /** HOME template baseline from <data-dir>/version.json; null on a pre-feature
      *  or uninitialized home. */
@@ -356,20 +377,20 @@ export interface StatusSnapshot {
     upgradeState: UpgradeState;
     /** Released versions in `(baseline, installed]` per the CHANGELOG. */
     releasesBehind: number;
+    history: { state: HistoryState; gitDir: string | null; lastCommit: LastCommit | null };
   };
   persona: Persona;
   operator: OperatorInfo;
   /** URL template for opening markdown files, `{path}` = encoded abs path.
    *  Configurable via the MARKDOWN_URL env var (settings.local.json `env`). */
   markdownUrl: string;
-  /** Convention-discovered standalone pages: the HOME-root roadmap.html
-   *  first, then each project's dashboard.html and roadmap.html. Empty
-   *  renders nothing. */
+  /** Convention-discovered standalone pages: the HOME-root roadmap.html and
+   *  focus.html, then each project's dashboard.html. Empty renders nothing. */
   surfaces: SurfaceLink[];
   skills: { count: number; details: SkillInfo[] };
   mcp: { toolCount: number; toolDetails: ToolInfo[] };
   /** Goals blocks from projects/TASKS.md (lines, markdown stripped). */
-  goals: { weekly: string[]; monthly: string[]; yearly: string[] };
+  goals: { daily: string[]; weekly: string[]; monthly: string[]; yearly: string[] };
   /** `## Active Threads` bullets from memory/index.md, markdown stripped. */
   memoryThreads: string[];
   /** `## Recent Decisions` bullets from memory/index.md, markdown stripped. */
@@ -389,6 +410,7 @@ export interface StatusSnapshot {
   /** The bin CLI's HELP text, parsed into sections. */
   cli: CliSection[];
   hooks: { count: number; entries: HookEntry[] };
+  mods: ModsInfo;
   knowledge: {
     concepts: number;
     /** Concepts joined with their one-line descriptions from knowledge/index.md. */
@@ -461,14 +483,18 @@ export interface StatusSnapshot {
   reports: ReportRef[];
   reportsTotal: number;
   radarLatest: RadarLatest | null;
+  /** The home focus view: the dashboard's Today tab, and the focus-data block it embeds. */
+  focus: FocusView;
   /** Parsed CHANGELOG.md entries (newest first) for the System → Changelog tab. */
   changelog: ChangelogEntry[];
   health: Health;
 }
 
 const MARKDOWN_RE = /\.md$/;
-const SECRET_KEY_RE =
-  /(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CRED|PRIVATE|OAUTH|SESSION|DB_URL|DB_URI|DATABASE|DSN|CONN|MCP_DB|KEVIN_DB|AGENT_DB)/i;
+const SECRET_KEY_RE = new RegExp(
+  `(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CRED|PRIVATE|OAUTH|SESSION|DB_URL|DB_URI|DATABASE|DSN|CONN|MCP_DB|${agentKeyName('DB')}|AGENT_DB)`,
+  'i'
+);
 /** A connection string with embedded credentials — `scheme://user:pass@host`.
  *  Caught by value so DB URLs are masked regardless of their env-var name. */
 const CRED_URL_RE = /:\/\/[^\s:@/]+:[^\s@/]+@/;
@@ -521,24 +547,25 @@ const firstSentence = (text: string, max = 160): string => {
 /** Description + auto-invocation flag from a SKILL.md's YAML frontmatter.
  *  Descriptions handle both single-line values and folded/literal blocks
  *  (`description: >` followed by indented lines). */
-const skillMeta = (skillDir: string): { description: string; auto: boolean } => {
+const skillMeta = (skillDir: string): { description: string; auto: boolean; playbooks: string[] } => {
   try {
     const raw = readFileSync(resolve(skillDir, 'SKILL.md'), 'utf-8');
     const auto = !/^disable-model-invocation:\s*true/m.test(raw);
+    const playbooks = routerPlaybooks(raw);
     const lines = raw.split('\n');
     const start = lines.findIndex((line) => line.startsWith('description:'));
-    if (start === -1) return { description: '', auto };
+    if (start === -1) return { description: '', auto, playbooks };
     const inline = lines[start].slice('description:'.length).trim();
-    if (inline && !/^[>|][+-]?$/.test(inline)) return { description: firstSentence(inline), auto };
+    if (inline && !/^[>|][+-]?$/.test(inline)) return { description: firstSentence(inline), auto, playbooks };
     const block: string[] = [];
     for (let i = start + 1; i < lines.length; i++) {
       const line = lines[i] ?? '';
       if (!/^\s+\S/.test(line)) break;
       block.push(line.trim());
     }
-    return { description: firstSentence(block.join(' ')), auto };
+    return { description: firstSentence(block.join(' ')), auto, playbooks };
   } catch {
-    return { description: '', auto: false };
+    return { description: '', auto: false, playbooks: [] };
   }
 };
 
@@ -599,14 +626,14 @@ interface HookConfig {
   hooks?: Array<{ command?: string }>;
 }
 
-/** Reduce a hook command to a readable `kevin <verb>` summary. */
+/** Reduce a hook command to a readable `<agent> <verb>` summary. */
 const summarizeHookCommand = (command: string): string => {
-  const match = command.match(/bin\/kevin"?\s+([a-z-]+(?:\s+--?[a-z-]+=?\S*)?)/);
-  return match ? `kevin ${match[1]}` : command.split(/\s+/).slice(0, 3).join(' ');
+  const match = command.match(new RegExp(`bin/${AGENT_SLUG}"?\\s+([a-z-]+(?:\\s+--?[a-z-]+=?\\S*)?)`));
+  return match ? `${AGENT_SLUG} ${match[1]}` : command.split(/\s+/).slice(0, 3).join(' ');
 };
 
 const collectHooks = (): StatusSnapshot['hooks'] => {
-  const parsed = readJson<{ hooks?: Record<string, HookConfig[]> }>(resolve(FOLDERS.ROOT, 'hooks', 'hooks.json'));
+  const parsed = readJson<{ hooks?: Record<string, HookConfig[]> }>(resolve(FOLDERS.ROOT, 'hooks', 'claude.json'));
   const hookMap = parsed?.hooks ?? {};
   const entries: HookEntry[] = Object.keys(hookMap).map((event) => {
     const command = hookMap[event]?.[0]?.hooks?.[0]?.command ?? '';
@@ -614,6 +641,12 @@ const collectHooks = (): StatusSnapshot['hooks'] => {
   });
   return { count: entries.length, entries };
 };
+
+const collectMods = (): ModsInfo => ({
+  features: MOD_FEATURES,
+  floor: HOST_FLOORS.find((floor) => floor.name === 'claude')?.version ?? '',
+  lastSeen: readLedger().row ?? null
+});
 
 const listMarkdown = (dir: string, exclude: (name: string) => boolean = () => false): string[] => {
   try {
@@ -638,11 +671,13 @@ const treeBytes = (dir: string): number => {
   }
 };
 
-/** Non-empty lines under a `## Heading` (prefix match), until the next `##`. */
-const sectionLines = (file: string, heading: string): string[] => {
+/** Non-empty lines under a `## Heading` (prefix match, or a pattern over the whole line), until the next `##`. */
+const sectionLines = (file: string, heading: string | RegExp): string[] => {
   try {
     const lines = readFileSync(file, 'utf-8').split('\n');
-    const start = lines.findIndex((line) => line.trim().startsWith(`## ${heading}`));
+    const isHeading = (line: string): boolean =>
+      typeof heading === 'string' ? line.trim().startsWith(`## ${heading}`) : heading.test(line.trim());
+    const start = lines.findIndex(isHeading);
     if (start === -1) return [];
     const collected: string[] = [];
     for (let i = start + 1; i < lines.length; i++) {
@@ -712,7 +747,7 @@ const collectKnowledge = (): StatusSnapshot['knowledge'] => {
     memoryIndexBytes: safeBytes(FILES.MEMORY),
     activeThreads: countBulletsUnder(FILES.MEMORY, 'Active Threads'),
     learnings: countBulletsUnder(FILES.MEMORY, 'Learnings'),
-    inboxItems: countDir(FOLDERS.INBOX_RAW, (name) => !name.startsWith('.')),
+    inboxItems: listInboxFiles().length,
     feedbackBytes: safeBytes(FILES.FEEDBACK),
     sessionsWeek: collectSessionsWeek(),
     // Curated wiki only — concepts + facets + memory + index. Excludes
@@ -771,10 +806,10 @@ const OPEN_STATUSES = new Set(['open', 'active', 'blocked']);
 /** First plain paragraph of a project README (frontmatter skipped). */
 const projectDescription = (project: string): string => firstParagraph(resolve(FOLDERS.PROJECTS, project, 'README.md'));
 
-/** Same convention as the HOME-root north star, one level down: a project's own
- *  roadmap lives at `projects/<slug>/roadmap.html`. '' when absent. */
-const projectRoadmap = (project: string): string => {
-  const path = resolve(FOLDERS.PROJECTS, project, 'roadmap.html');
+/** Same convention as the HOME-root north star and focus page, one level down: a project's
+ *  own roadmap.html or focus.html sits at its root and links from its card. '' when absent. */
+const projectPage = (project: string, file: 'roadmap.html' | 'focus.html'): string => {
+  const path = resolve(FOLDERS.PROJECTS, project, file);
   return existsSync(path) ? relative(FOLDERS.HOME, path) : '';
 };
 
@@ -798,7 +833,8 @@ const collectTasks = (): StatusSnapshot['tasks'] => {
     done: 0,
     updatedAt: '',
     description: '',
-    roadmap: ''
+    roadmap: '',
+    focus: ''
   });
 
   // Seed every discovered project so those with no live tasks still render as
@@ -823,7 +859,8 @@ const collectTasks = (): StatusSnapshot['tasks'] => {
       done:
         load.done + countDir(resolve(FOLDERS.PROJECTS, load.project, 'tasks', 'archive'), (n) => MARKDOWN_RE.test(n)),
       description: projectDescription(load.project),
-      roadmap: projectRoadmap(load.project)
+      roadmap: projectPage(load.project, 'roadmap.html'),
+      focus: projectPage(load.project, 'focus.html')
     }))
     // Most recently touched project first (by latest live-task `updated:`),
     // then by open-task count, then alphabetically. Quiet projects (no live
@@ -862,7 +899,7 @@ const collectTasks = (): StatusSnapshot['tasks'] => {
 
 /** Classify a static-context source into a group for the segmented bar. */
 const classifyImport = (label: string): ContextGroup => {
-  if (/CLAUDE(\.local)?\.md$/.test(label)) return 'instructions';
+  if (/(CLAUDE(\.local)?|AGENTS)\.md$/.test(label)) return 'instructions';
   if (/knowledge\/user\//.test(label)) return 'facets';
   if (/^(SOUL|IDENTITY|USER)\.md$/.test(label)) return 'identity';
   if (/index\.md$/.test(label)) return 'knowledge';
@@ -871,26 +908,38 @@ const classifyImport = (label: string): ContextGroup => {
 };
 
 const collectContext = async (): Promise<StatusSnapshot['context']> => {
-  const source = existsSync(FILES.CLAUDE) ? FILES.CLAUDE : FILES.CLAUDE_LOCAL;
+  // The file carrying the @-import chain: the bridge on the 0.4.0 layout, else the
+  // pre-migration manual. Imports resolve relative to the importing file, so labels are
+  // re-expressed HOME-relative for display (`../SOUL.md` → `SOUL.md`).
+  const source = [FILES.CLAUDE, FILES.CLAUDE_ROOT, FILES.CLAUDE_LOCAL].find((path) => existsSync(path));
   let labels: string[] = [];
   try {
-    labels = readFileSync(source, 'utf-8')
-      .split('\n')
-      .map((line) => line.match(/^@(\S+)/)?.[1])
-      .filter((value): value is string => Boolean(value));
+    labels = source
+      ? readFileSync(source, 'utf-8')
+          .split('\n')
+          .map((line) => line.match(/^@(\S+)/)?.[1])
+          .filter((value): value is string => Boolean(value))
+          .map((label) => {
+            const target = resolve(dirname(source), label);
+            const rel = relative(FOLDERS.HOME, target);
+            return rel.startsWith('..') || isAbsolute(rel) ? target : rel.split(sep).join('/');
+          })
+      : [];
   } catch {
     labels = [];
   }
 
-  // Claude Code loads CLAUDE.md at the user (~/.claude) and project levels
-  // *before* the project file's @-imports — surface them as instruction sources.
+  // Claude Code loads instructions at the user (~/.claude) and project levels *before*
+  // the project file's @-imports — surface them as instruction sources. AGENTS.md itself
+  // arrives through the import chain above.
   const claudeChain: Array<{ label: string; path: string; level: StaticImport['level'] }> = [
     {
       label: '~/.claude/CLAUDE.md',
       path: resolve(homedir(), '.claude', 'CLAUDE.md'),
       level: 'user'
     },
-    { label: 'CLAUDE.md', path: FILES.CLAUDE, level: 'project' },
+    { label: '.claude/CLAUDE.md', path: FILES.CLAUDE, level: 'project' },
+    { label: 'CLAUDE.md', path: FILES.CLAUDE_ROOT, level: 'project' },
     { label: 'CLAUDE.local.md', path: FILES.CLAUDE_LOCAL, level: 'local' }
   ];
   const claudeImports: StaticImport[] = claudeChain
@@ -1101,7 +1150,7 @@ const collectLogs = (): StatusSnapshot['logs'] => {
 // ── identity parsing (IDENTITY.md / SOUL.md / USER.md — all best-effort) ──
 
 /** Value of a `**Label:** value` bullet anywhere in a markdown file. */
-const boldField = (file: string, label: string): string => {
+export const boldField = (file: string, label: string): string => {
   try {
     return (
       readFileSync(file, 'utf-8')
@@ -1258,9 +1307,9 @@ const commandBriefing = (raw: string): string => {
   return [command, args].filter(Boolean).join(' ');
 };
 
-/** `idShort → HH:MM` of each session's latest captured block, harvested from
+/** `sessionId → HH:MM` of each session's latest captured block, harvested from
  *  the given day-files (oldest first, so newer blocks win). */
-const BLOCK_TIME_RE = /^### (?:Session|Pre-Compact) \((\d{2}:\d{2})\) \[([0-9a-fA-F]+)\]/gm;
+const BLOCK_TIME_RE = /^### (?:Session|Pre-Compact) \((\d{2}:\d{2})\) \[([0-9a-fA-F-]+)\]/gm;
 
 const collectBlockTimes = (days: string[]): Map<string, string> => {
   const times = new Map<string, string>();
@@ -1389,7 +1438,7 @@ const collectLint = (): LintReport => {
 const collectCli = (): CliSection[] => {
   let content = '';
   try {
-    content = readFileSync(resolve(FOLDERS.ROOT, 'bin', PLUGIN_NAME.replace(/^agent-/, '')), 'utf-8');
+    content = readFileSync(resolve(FOLDERS.ROOT, 'bin', AGENT_SLUG), 'utf-8');
   } catch {
     return [];
   }
@@ -1431,6 +1480,11 @@ const collectMarkdownUrl = (): string => {
   return valid ? MARKDOWN_URL : DEFAULT_MARKDOWN_URL;
 };
 
+const runtimeHistory = (): StatusSnapshot['runtime']['history'] => {
+  const { state, gitDir, lastCommit } = historyStatus(FOLDERS.HOME);
+  return { state, gitDir, lastCommit };
+};
+
 const collectRuntime = (): StatusSnapshot['runtime'] => {
   const manifest = readJson<{ name?: string; version?: string }>(
     resolve(FOLDERS.ROOT, '.claude-plugin', 'plugin.json')
@@ -1439,7 +1493,7 @@ const collectRuntime = (): StatusSnapshot['runtime'] => {
   const upgrade = getUpgradeStatus();
   return {
     version: manifest?.version ?? '0.0.0',
-    pluginName: manifest?.name ?? 'agent-kevin',
+    pluginName: manifest?.name ?? PLUGIN_NAME,
     home: FOLDERS.HOME,
     pluginRoot: FOLDERS.ROOT,
     timezone: TIMEZONE,
@@ -1452,15 +1506,15 @@ const collectRuntime = (): StatusSnapshot['runtime'] => {
     isoDate: now.toLocaleDateString('sv-SE', { timeZone: TIMEZONE }),
     time: nowTime(now),
     generatedAt: nowISO(now),
-    // Filled in collectStatus, which has the report list to derive it from.
-    lastSync: '',
+    lastSync: readCadence().sync ?? '',
     baselineVersion: upgrade.baseline,
     upgradeState: upgrade.state,
-    releasesBehind: upgrade.releasesBehind
+    releasesBehind: upgrade.releasesBehind,
+    history: runtimeHistory()
   };
 };
 
-const REPORT_CATEGORIES = ['briefings', 'plans', 'radar', 'api'] as const;
+const REPORT_CATEGORIES = ['briefings', 'plans', 'radar', 'api', 'reviews'] as const;
 const REPORT_FRONTMATTER_RE = /^---\n([\s\S]*?)\n---\n?/;
 
 /** Category segment from an href like `reports/plans/2026-…md` → `plans`. */
@@ -1716,14 +1770,16 @@ const parseRadarSessions = (raw: string): RadarSession[] => {
   return sessions;
 };
 
-/** Goal lines under a TASKS.md heading. The scaffold's italic `_No … yet_`
- *  placeholders are dropped so unset goals render the dashboard's own hint. */
-const goalLines = (heading: string): string[] =>
+/** Goal lines under a TASKS.md heading, without their list markers. The scaffold's
+ *  italic `_No … yet_` placeholders are dropped so unset goals render the dashboard's own hint. */
+const goalLines = (heading: string | RegExp): string[] =>
   sectionLines(resolve(FOLDERS.PROJECTS, 'TASKS.md'), heading)
     .filter((line) => !/^_No .+_$/.test(line))
-    .map(stripMarkdown);
+    .map((line) => stripMarkdown(line.replace(/^(?:[-*+]|\d+[.)])\s+/, '')));
 
-const collectGoals = (): StatusSnapshot['goals'] => ({
+export const collectGoals = (): StatusSnapshot['goals'] => ({
+  // Only a block headed with today's date counts; yesterday's goals are not today's. Any dash separates them.
+  daily: goalLines(new RegExp(`^## Daily Goals\\s*[—–-]\\s*${todayDate()}\\b`)),
   weekly: goalLines('Weekly Goals'),
   monthly: goalLines('Monthly Goals'),
   yearly: goalLines('Yearly Goals')
@@ -1774,7 +1830,7 @@ const computeHealth = (snap: Omit<StatusSnapshot, 'health'>): Health => {
   };
 };
 
-const titleize = (slug: string): string =>
+export const titleize = (slug: string): string =>
   slug
     .split('-')
     .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
@@ -1787,8 +1843,8 @@ const surfaceAt = (absPath: string, entry: Omit<SurfaceLink, 'href'>): SurfaceLi
   existsSync(absPath) ? [{ ...entry, href: entry.appTab ? absPath : relative(FOLDERS.HOME, absPath) }] : [];
 
 /** Surfaces are discovered by convention, never configured: the HOME-root
- *  roadmap.html (the north star, opened as a new tab) leads, followed by every
- *  project carrying a dashboard.html at its root. A project's own roadmap is
+ *  roadmap.html (the north star, opened as a new tab) leads, then every
+ *  project's dashboard.html. A project's own roadmap or focus page is
  *  deliberately absent — it belongs on that project's card, not in a sidebar
  *  that grows a row per project. */
 const collectSurfaces = (): SurfaceLink[] => {
@@ -1810,18 +1866,11 @@ const collectSurfaces = (): SurfaceLink[] => {
 
 const MAX_REPORTS = 60;
 
-/** ISO-8601 (with current tz offset) of the newest briefings-category report.
- *  `reports` must be newest-first. '' when none exists. */
-const lastSyncIso = (reports: ReportRef[]): string => {
-  const latest = reports.find((ref) => ref.category === 'briefings' && ref.date && ref.time);
-  return latest ? `${latest.date}T${latest.time}:00${offsetFor()}` : '';
-};
-
 export const collectStatus = async (): Promise<StatusSnapshot> => {
   const allReports = collectReports();
   const knowledge = collectKnowledge();
   const base = {
-    runtime: { ...collectRuntime(), lastSync: lastSyncIso(allReports) },
+    runtime: collectRuntime(),
     persona: collectPersona(),
     operator: collectOperatorInfo(knowledge.facets),
     markdownUrl: collectMarkdownUrl(),
@@ -1839,6 +1888,7 @@ export const collectStatus = async (): Promise<StatusSnapshot> => {
     lint: collectLint(),
     cli: collectCli(),
     hooks: collectHooks(),
+    mods: collectMods(),
     knowledge,
     compile: collectCompile(),
     tasks: collectTasks(),
@@ -1848,6 +1898,7 @@ export const collectStatus = async (): Promise<StatusSnapshot> => {
     reports: allReports.slice(0, MAX_REPORTS),
     reportsTotal: allReports.length,
     radarLatest: await collectRadarLatest(allReports),
+    focus: collectFocusView(''),
     changelog: parseChangelog()
   };
   return { ...base, health: computeHealth(base) };

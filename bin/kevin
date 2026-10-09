@@ -5,8 +5,10 @@
  * Subcommands:
  *   kevin ping
  *   kevin capture [text] [--file=PATH] [--url=URL] [--kind=inbox|feedback] [--title=...] [--label=...] [--stdin]
- *   kevin session-capture --mode=session-end|pre-compact [--hook-protocol=claude] [--transcript=PATH --cwd=PATH --session-id=X] [--format=claude]
- *   kevin session-start [--hook-protocol=claude]
+ *   kevin session-capture --mode=session-end|pre-compact [--hook-protocol=claude|codex] [--transcript=PATH --cwd=PATH --session-id=X] [--format=claude|codex] [--home=PATH]
+ *   kevin session-start [--hook-protocol=claude|codex] [--home=PATH]
+ *   kevin statusline [--subagent|--setting]
+ *   kevin guard [--home=PATH]        (PreToolUse hook: blocks a home-relative shell path from a drifted cwd)
  *   kevin task query [--project=NAME] [--status=...] [--priority=P0-P3]
  *   kevin task get <id>
  *   kevin task create --project=NAME --title=... --description=... [--priority=P2]
@@ -19,6 +21,9 @@
  *   kevin compile next          (prints the next work item JSON — doesn't synthesise)
  *   kevin compile write <itemId>
  *
+ *   kevin notices               (what to nudge the operator about, most important first)
+ *   kevin notices record <id> --outcome=acted|snoozed
+ *
  *   kevin prune
  *   kevin links
  *   kevin dashboard
@@ -27,13 +32,16 @@
  *
  *   kevin knowledge lint [--fix]
  *
+ *   kevin seed scan
+ *   kevin seed export --include=path1,path2 --name=AGENT [--out=PATH]
+ *   kevin seed import <bundlePath> [--overwrite] [--dry-run]
+ *
  *   kevin database list
  *   kevin database schema --connection=NAME [--table=T] [--schema=S] [--database=DB]
  *   kevin database query --connection=NAME --sql="SELECT ..." [--database=DB] [--timeout=MS]
  *   kevin database fork [--connection=NAME] [--source=DB] [--fork=NAME] [--cwd=PATH] [--repoint-env] [--env-var=DATABASE_URL] [--force] [--terminate-source] [--drop]
  */
-import { existsSync, readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { resolve } from 'node:path';
 
 // Resolve plugin root from this script's location so the CLI works whether
 // you invoke it via bin/kevin, /full/path/to/bin/kevin, or the plugin PATH.
@@ -52,29 +60,32 @@ process.env.AGENT_PLUGIN_ROOT ??= PLUGIN_ROOT;
 // it keeps each CLI invocation to the one subsystem it needs instead of loading
 // all of them. Staging env first is no longer load-bearing — config resolves paths
 // live and secret loading re-keys on the home — but it stays because it's the
-// order a reader expects.
+// order a reader expects. A `--home=PATH` argument anywhere on the line pins
+// AGENT_HOME first: the Codex hooks pass the home that way because their command
+// line has to parse under sh and PowerShell alike, and an env prefix does not.
 async function loadProjectEnv(): Promise<void> {
-  let dir = process.cwd();
-  while (true) {
-    for (const file of ['settings.local.json', 'settings.json']) {
-      const path = resolve(dir, '.claude', file);
-      if (!existsSync(path)) continue;
-      try {
-        const parsed = JSON.parse(readFileSync(path, 'utf-8')) as { env?: Record<string, string> };
-        for (const [key, value] of Object.entries(parsed.env ?? {})) {
-          if (typeof value === 'string') process.env[key] ??= value;
-        }
-      } catch {
-        // malformed settings file — skip silently; user can run `kevin ping` to see resolved paths
-      }
-    }
-    const parent = dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
+  const home = process.argv.find((arg) => arg.startsWith('--home='))?.slice('--home='.length);
+  if (home) {
+    // Both spellings, or a KEVIN_HOME from a settings env block would outrank the flag.
+    const { agentKeyName } = await import(resolve(PLUGIN_ROOT, 'mcp-server/src/shared/naming'));
+    process.env.AGENT_HOME = home;
+    process.env[agentKeyName('HOME')] = home;
   }
+  // Settings first, through the side-effect-free loader: importing shared/env resolves the
+  // home and loads secrets on import, which would freeze a home a settings block meant to set.
+  const { loadSettingsEnv } = await import(resolve(PLUGIN_ROOT, 'mcp-server/src/shared/settings-env'));
+  loadSettingsEnv(process.cwd());
   const { agentHomePath } = await import(resolve(PLUGIN_ROOT, 'mcp-server/src/shared/env'));
   agentHomePath();
 }
+// The status line re-runs on every render tick and takes its folder from the payload, so it
+// skips the settings walk and the home gate every other verb needs.
+if (process.argv[2] === 'statusline') {
+  const { runStatusLine } = await import(resolve(PLUGIN_ROOT, 'mcp-server/src/statusline/run'));
+  await runStatusLine(process.argv.slice(3), import.meta.path);
+  process.exit(0);
+}
+
 await loadProjectEnv();
 
 const [, , group, command, ...args] = process.argv;
@@ -102,6 +113,7 @@ interface HookInput {
   session_id?: string;
   transcript_path?: string;
   cwd?: string;
+  tool_input?: { command?: unknown };
 }
 
 /**
@@ -118,31 +130,41 @@ function parseHookInput(raw: string): HookInput {
   }
 }
 
+const { agentEnvPrefix, pluginName } = await import(resolve(PLUGIN_ROOT, 'mcp-server/src/shared/naming'));
+const PLUGIN = pluginName();
+const CLI = PLUGIN.replace(/^agent-/, '');
+const PLUGIN_TITLE = `Agent-${CLI.replace(/^./, (first) => first.toUpperCase())}`;
+const ENV_PREFIX = agentEnvPrefix();
+
 const HELP = `\
-kevin — Agent-Kevin CLI
+${CLI} — ${PLUGIN_TITLE} CLI
 
 Usage:
-  kevin <group> <command> [flags]
+  ${CLI} <group> <command> [flags]
 
 Groups:
   ping                              Print resolved paths + timezone (sanity check)
+  hosts                             Check the installed Claude Code / Codex CLIs against the plugin's version floors (--codex: require Codex); exit 1 below a floor
   capture                           Capture text / a file / stdin into raw/inbox/ (or feedback.md) for the next compile
   session-capture                   Ingest a session transcript into raw/sessions/<today>.md (called by Claude Code hooks)
   session-start                     Emit dynamic context (today / last session tail / git activity) for the host's SessionStart hook
+  statusline                        Render Claude Code's footer from the status-line JSON on stdin (--subagent: the agent panel rows; --setting: the settings entry)
   task                              Read + mutate task files under projects/*/tasks/
   compile                           Knowledge-compile state (synthesis runs in Claude Code, not here)
   knowledge                         Wiki maintenance (lint)
+  notices                           What to nudge the operator about (upgrade, sync) as JSON; \`notices record <id> --outcome=acted|snoozed\` logs what they did
   prune                             Delete memory/YYYY-MM-DD*.md older than 14 days
   links                             Rewrite bare task IDs + shorthand into [[wikilinks]]
   dashboard                         Rebuild the Agent OS dashboard at <HOME>/dashboard.html + projects/TASKS.md (open in any browser)
   worktree                          Create a sibling git worktree of <repoPath> and bootstrap it (copy locals → install → build); \`worktree remove\` tears one down safely
-  database                          Query/inspect/fork local Postgres via KEVIN_DB_<NAME> connections (real terminal — outside the Bash sandbox)
+  seed                              One-shot agent handoff: scan what this home could seed a teammate with, export a reviewed selection as a zip bundle, import a bundle into a fresh home
+  database                          Query/inspect/fork local Postgres via ${ENV_PREFIX}DB_<NAME> connections (real terminal — outside the Bash sandbox)
 
 Task commands:
   task query [--status=X] [--priority=P0-P3] [--project=NAME]
   task get <id>
-  task create --project=NAME --title=... --description=... [--priority=P2] [--type=task|bug|idea|epic] [--due=YYYY-MM-DD] [--labels=a,b] [--depends_on=id1,id2]
-  task update <id> [--status=X] [--priority=X] [--title=X] [--due=YYYY-MM-DD] [--blocked_by=X] [--labels=a,b]
+  task create --project=NAME --title=... --description=... [--priority=P2] [--type=task|bug|idea|epic] [--due=YYYY-MM-DD] [--horizon=today|week|next-week|month|later] [--labels=a,b] [--depends_on=id1,id2]
+  task update <id> [--status=X] [--priority=X] [--title=X] [--due=YYYY-MM-DD] [--horizon=X] [--blocked_by=X] [--labels=a,b]
   task close <id>
   task thread <id> --message=... [--type=quote|info|warning]
   task scan                         Resolve dependencies, surface overdue/stale/auto-* changes
@@ -151,7 +173,7 @@ Capture commands:
   capture "the thought"             Write inline text to raw/inbox/<ts>-<slug>.md (next compile distils it)
   capture --file=PATH               Capture a file's contents into raw/inbox/
   capture --url=URL                 Fetch a URL, strip HTML noise (<script>/<style>/<head>), store with source: url:<url> in frontmatter
-  capture --stdin                   Read content from stdin (e.g. \`pbpaste | kevin capture --stdin\`)
+  capture --stdin                   Read content from stdin (e.g. \`pbpaste | ${CLI} capture --stdin\`)
   capture ... --kind=feedback       Append to raw/user/feedback.md instead of inbox/ (corrections/preferences)
   capture ... --title=X --label=Y   Optional metadata (slug source + frontmatter label)
 
@@ -161,22 +183,33 @@ Hook commands (internal — wired into Claude Code hooks; safe to run manually f
   session-capture --mode=... --transcript=PATH --cwd=PATH --session-id=X
                                     Plain-CLI mode — same logic without the hook envelope. Useful for testing.
   session-capture ... --format=claude (default)
-                                    Transcript-format adapter. Future: codex, etc.
-  session-start [--hook-protocol=claude]
+                                    Transcript-format adapter (claude, codex).
+  session-start [--hook-protocol=claude|codex]
                                     Emit dynamic SessionStart context. Without the flag, prints the structured result for testing.
+  session-start|session-capture ... --home=PATH
+                                    Pin the agent home from the command line (how the per-home Codex hooks name it)
+  guard                             PreToolUse hook: read the tool call from stdin and exit 2 when a shell command
+                                    would write a home tree (knowledge/, projects/, reports/) relative to a cwd outside the home
 
 Knowledge commands:
   knowledge lint [--fix]            Structural health check; --fix rewrites stale wikilinks + inserts backlinks
 
+Seed commands (prefer the /${PLUGIN}:seed export skill inside Claude Code — it runs the interview + review gate):
+  seed scan                         Detect what this home could seed a teammate with (read-only JSON)
+  seed export --include=p1,p2 --name=AGENT [--out=PATH]
+                                    Build a seed bundle zip from home-relative paths (no review gate here — you are the gate)
+  seed import <bundlePath> [--overwrite] [--dry-run]
+                                    Overlay a bundle onto THIS home; --dry-run prints the plan + conflicts first
+
 Compile commands:
-  compile status                    Show queue (pending sessions, feedback, specs)
-  compile next                      Print next work item (no synthesis — run /agent-kevin:knowledge-compile for that)
+  compile status                    Show queue (pending sessions, feedback, inbox)
+  compile next                      Print next work item (no synthesis — run /${PLUGIN}:knowledge-compile for that)
   compile write <itemId>            Mark item complete (advanced — synthesis writes use this internally)
 
 Worktree commands:
   worktree <repoPath> --branch=BRANCH [--base=REF] [--slug=SLUG] [--extra=sub1,sub2]
                                     Create <repoPath>-<slug> as a sibling of the main checkout, copy gitignored locals,
-                                    install, build. A bare --branch is namespaced under the operator (basem/<name>).
+                                    install, build. A bare --branch is namespaced under the operator (<operator>/<name>).
                                     --base picks the start-point (default: dev → develop → main → master → current HEAD).
                                     --extra lists relative subdirs with their own lockfile.
                                     NOTE: blocked by the Bash sandbox when run from inside Claude Code (git can't write
@@ -191,7 +224,7 @@ Worktree commands:
                                     touching anything. Same sandbox note — use remove_worktree there.
 
 Database commands:
-  database list                     List configured KEVIN_DB_<NAME> connections (name + host/db, never credentials)
+  database list                     List configured ${ENV_PREFIX}DB_<NAME> connections (name + host/db, never credentials)
   database schema --connection=NAME [--table=T] [--schema=S] [--database=DB]
                                     List user tables, or describe one table's columns (read-only)
   database query --connection=NAME --sql="SELECT ..." [--database=DB] [--timeout=MS]
@@ -201,28 +234,27 @@ Database commands:
                                     <source>_<git-branch> when --cwd is a repo, else <source>_fork. --repoint-env writes a
                                     .env.local override in --cwd; --drop tears the fork down. Remote hosts refused.
 
-Environment (shared AGENT_* names; this agent's spelling, e.g. KEVIN_HOME, overrides):
+Environment (shared AGENT_* names; this agent's spelling, e.g. ${ENV_PREFIX}HOME, overrides):
   AGENT_HOME=<path>                 Override agent home (default: cwd)
   AGENT_PROJECTS=<path>             Override projects/ location (default: <HOME>/projects)
   AGENT_KNOWLEDGE=<path>            Override knowledge/ location (default: <HOME>/knowledge)
   AGENT_TIMEZONE=<tz>               Override timezone (default: system tz)
-  AGENT_RUNTIME_DIR=<name>          Override the runtime data-dir folder name (default: .kevin)
 
 Examples:
-  kevin capture "remember to follow up with tracy on constitution lodgement"
-  kevin capture --file=~/notes/board-meeting.md --title="Board meeting 2026-05-28"
-  kevin capture --url=https://docs.anthropic.com/en/docs/claude-code/overview
-  pbpaste | kevin capture --stdin --title="Clipped article"
-  kevin capture --kind=feedback "don't propose git push for local-only repos"
-  kevin task query --status=active
-  kevin task create --project=blog-dev --title="Draft launch post" --description="..." --priority=P1
-  kevin dashboard
-  kevin worktree /path/to/repo --branch=feat/my-thing
-  kevin knowledge lint --fix
-  kevin compile status
-  kevin database list
-  kevin database query --connection=app --sql="select count(*) from users"
-  kevin database fork --connection=app --cwd=/path/to/worktree --repoint-env
+  ${CLI} capture "remember to follow up with the accountant on the annual filing"
+  ${CLI} capture --file=~/notes/board-meeting.md --title="Board meeting 2026-05-28"
+  ${CLI} capture --url=https://docs.anthropic.com/en/docs/claude-code/overview
+  pbpaste | ${CLI} capture --stdin --title="Clipped article"
+  ${CLI} capture --kind=feedback "don't propose git push for local-only repos"
+  ${CLI} task query --status=active
+  ${CLI} task create --project=blog-dev --title="Draft launch post" --description="..." --priority=P1
+  ${CLI} dashboard
+  ${CLI} worktree /path/to/repo --branch=feat/my-thing
+  ${CLI} knowledge lint --fix
+  ${CLI} compile status
+  ${CLI} database list
+  ${CLI} database query --connection=app --sql="select count(*) from users"
+  ${CLI} database fork --connection=app --cwd=/path/to/worktree --repoint-env
 `;
 
 async function run(): Promise<void> {
@@ -235,7 +267,10 @@ async function run(): Promise<void> {
   // MCP-invoked traffic. Lazy-imported because @/shared/log resolves AGENT_HOME
   // and we want loadProjectEnv() to have run first.
   const { log } = await import(resolve(PLUGIN_ROOT, 'mcp-server/src/shared/log'));
-  log.with('cli').info(`${group}${command ? ` ${command}` : ''}${args.length ? ` ${args.join(' ')}` : ''}`);
+  if (group !== 'guard') {
+    // guard runs before every shell command; logging each run would drown the file.
+    log.with('cli').info(`${group}${command ? ` ${command}` : ''}${args.length ? ` ${args.join(' ')}` : ''}`);
+  }
 
   const { FOLDERS, TIMEZONE, isInitialized } = await import(resolve(PLUGIN_ROOT, 'mcp-server/src/config'));
 
@@ -248,6 +283,7 @@ async function run(): Promise<void> {
           ok: isInitialized(),
           timezone: TIMEZONE,
           home: FOLDERS.HOME,
+          data: FOLDERS.DATA,
           knowledge: FOLDERS.KNOWLEDGE,
           projects: FOLDERS.PROJECTS
         },
@@ -258,6 +294,14 @@ async function run(): Promise<void> {
     return;
   }
 
+  // Runs before a home exists: init gates on it before scaffolding anything.
+  if (group === 'hosts') {
+    const { checkHosts, requiredHosts } = await import(resolve(PLUGIN_ROOT, 'mcp-server/src/hosts'));
+    const report = checkHosts(requiredHosts(FOLDERS.HOME, [command, ...args].includes('--codex')));
+    console.log(JSON.stringify(report, null, 2));
+    process.exit(report.ok ? 0 : 1);
+  }
+
   // Refuse to touch anything that isn't THIS agent's home. Resolution falls back
   // to cwd when nothing above it qualifies (see agentHomePath), so a CLI run from
   // a code repo would otherwise read an empty tree and WRITE a knowledge/ +
@@ -265,25 +309,26 @@ async function run(): Promise<void> {
   // were never exposed — the host exports CLAUDE_PROJECT_DIR and it doesn't roam
   // with the shell — but a plain terminal has no such anchor.
   //
-  // Gate on the data dir, the same marker `agentHomePath` walks for, NOT on
-  // SOUL.md: every sibling agent's home has a SOUL.md, so a SOUL.md test passes
-  // inside another agent's brain and hands it this agent's writes. Only this
-  // agent's home carries this agent's data dir.
+  // Gate on the home marker (a state file inside the data dir), the same
+  // marker `agentHomePath` walks for, NOT on SOUL.md: every sibling agent's
+  // home has a SOUL.md, so a SOUL.md test passes inside another agent's brain
+  // and hands it this agent's writes. Only this agent's home carries this
+  // agent's marker files.
   //
   // The session verbs are exempt: they self-guard and return the structured
   // "not-initialized" result the host's hook protocol expects, and failing hard
   // there would surface as a hook error on every session started outside a home.
   // `worktree` is exempt because it acts on the repo path it's given, not on
   // home state.
-  const HOMELESS_OK = new Set(['session-start', 'session-capture', 'worktree']);
+  const HOMELESS_OK = new Set(['session-start', 'session-capture', 'guard', 'worktree']);
   if (!isInitialized() && !HOMELESS_OK.has(group)) {
-    const { agentKeyName, runtimeDirName } = await import(resolve(PLUGIN_ROOT, 'mcp-server/src/shared/naming'));
+    const { RUNTIME_DIR, agentKeyName } = await import(resolve(PLUGIN_ROOT, 'mcp-server/src/shared/naming'));
     const homeKey = agentKeyName('HOME');
     console.error(
-      `${group}: ${FOLDERS.HOME} is not this agent's home (no ${runtimeDirName()}/ there).\n` +
+      `${group}: ${FOLDERS.HOME} is not this agent's home (no home marker in ${RUNTIME_DIR}/ there).\n` +
         `The home is resolved from the current directory, so this is what you get when\n` +
         `the CLI runs outside one. Run it from inside the home, or point it at one:\n` +
-        `  ${homeKey}=/path/to/home kevin ${group}${command ? ` ${command}` : ''}`
+        `  ${homeKey}=/path/to/home ${CLI} ${group}${command ? ` ${command}` : ''}`
     );
     process.exit(1);
   }
@@ -310,7 +355,7 @@ async function run(): Promise<void> {
       }
       case 'get': {
         const id = args[0];
-        if (!id) throw new Error('Usage: kevin task get <id>');
+        if (!id) throw new Error(`Usage: ${CLI} task get <id>`);
         const { findTaskById } = await import(resolve(PLUGIN_ROOT, `${TASKS}/scan`));
         const task = findTaskById(id);
         if (!task) {
@@ -337,6 +382,7 @@ async function run(): Promise<void> {
           type: (flag('type') as 'task' | 'bug' | 'idea' | 'epic') ?? 'task',
           labels: flagArr('labels'),
           due: flag('due') ?? '',
+          horizon: flag('horizon') ?? '',
           depends_on: flagArr('depends_on')
         });
         console.log(JSON.stringify(res, null, 2));
@@ -344,9 +390,9 @@ async function run(): Promise<void> {
       }
       case 'update': {
         const id = args[0];
-        if (!id) throw new Error('Usage: kevin task update <id> --field=value ...');
+        if (!id) throw new Error(`Usage: ${CLI} task update <id> --field=value ...`);
         const fields: Record<string, string | string[]> = {};
-        for (const k of ['status', 'priority', 'title', 'due', 'blocked_by']) {
+        for (const k of ['status', 'priority', 'title', 'due', 'horizon', 'blocked_by']) {
           const v = flag(k);
           if (v) fields[k] = v;
         }
@@ -358,7 +404,7 @@ async function run(): Promise<void> {
       }
       case 'close': {
         const id = args[0];
-        if (!id) throw new Error('Usage: kevin task close <id>');
+        if (!id) throw new Error(`Usage: ${CLI} task close <id>`);
         const { closeTask } = await import(resolve(PLUGIN_ROOT, `${TASKS}/mutate`));
         closeTask(id);
         console.log(JSON.stringify({ ok: true }));
@@ -367,7 +413,7 @@ async function run(): Promise<void> {
       case 'thread': {
         const id = args[0];
         const message = flag('message');
-        if (!id || !message) throw new Error('Usage: kevin task thread <id> --message=...');
+        if (!id || !message) throw new Error(`Usage: ${CLI} task thread <id> --message=...`);
         const { appendThread } = await import(resolve(PLUGIN_ROOT, `${TASKS}/mutate`));
         appendThread(id, 'me', message, (flag('type') as 'quote' | 'info' | 'warning') ?? 'info');
         console.log(JSON.stringify({ ok: true }));
@@ -397,7 +443,7 @@ async function run(): Promise<void> {
         return;
       case 'write': {
         const itemId = args[0];
-        if (!itemId) throw new Error('Usage: kevin compile write <itemId>');
+        if (!itemId) throw new Error(`Usage: ${CLI} compile write <itemId>`);
         console.log(JSON.stringify(await compile.markComplete(itemId), null, 2));
         return;
       }
@@ -420,9 +466,41 @@ async function run(): Promise<void> {
     }
   }
 
+  if (group === 'seed') {
+    const SEED = 'mcp-server/src/seed';
+    switch (command) {
+      case 'scan': {
+        const { scanSeed } = await import(resolve(PLUGIN_ROOT, `${SEED}/scan`));
+        console.log(JSON.stringify(scanSeed(), null, 2));
+        return;
+      }
+      case 'export': {
+        const include = flagArr('include');
+        const name = flag('name');
+        if (!include.length || !name) {
+          throw new Error(`Usage: ${CLI} seed export --include=path1,path2 --name=AGENT [--out=PATH]`);
+        }
+        const { exportSeed } = await import(resolve(PLUGIN_ROOT, `${SEED}/export`));
+        console.log(JSON.stringify(exportSeed({ include, agentName: name, out: flag('out') }), null, 2));
+        return;
+      }
+      case 'import': {
+        const bundlePath = args.find((a) => !a.startsWith('--'));
+        if (!bundlePath) throw new Error(`Usage: ${CLI} seed import <bundlePath> [--overwrite] [--dry-run]`);
+        const { importSeed } = await import(resolve(PLUGIN_ROOT, `${SEED}/import`));
+        console.log(
+          JSON.stringify(importSeed({ bundlePath, overwrite: bool('overwrite'), dryRun: bool('dry-run') }), null, 2)
+        );
+        return;
+      }
+      default:
+        throw new Error(`Unknown seed subcommand: ${command}`);
+    }
+  }
+
   if (group === 'database') {
     // The database tools live as MCP tool handlers; reuse them directly rather
-    // than duplicating the SQL. They read connections via config's `env()`, which
+    // than duplicating the SQL. They read connections via shared/env's `env()`, which
     // self-loads the data-dir secrets/.env on first read — no manual preload needed.
     // Like worktree/database_fork, these run outside the Bash sandbox — this CLI
     // path is the real-terminal entry point.
@@ -451,7 +529,7 @@ async function run(): Promise<void> {
         const connection = flag('connection');
         const sql = flag('sql');
         if (!connection || !sql) {
-          throw new Error('Usage: kevin database query --connection=NAME --sql="SELECT ..." [--database=X] [--timeout=MS]');
+          throw new Error(`Usage: ${CLI} database query --connection=NAME --sql="SELECT ..." [--database=X] [--timeout=MS]`);
         }
         const timeout = flag('timeout');
         await call('database_query', {
@@ -480,6 +558,29 @@ async function run(): Promise<void> {
     }
   }
 
+  if (group === 'guard') {
+    // A hook process runs in the session's cwd, which a Bash `cd` moves; the home still
+    // resolves through the host's project dir (Claude) or --home (Codex). Outside a home
+    // there is nothing to protect.
+    if (!isInitialized()) return;
+    const raw = await new Promise<string>((resolveFn) => {
+      let data = '';
+      process.stdin.setEncoding('utf-8');
+      process.stdin.on('data', (chunk) => (data += chunk));
+      process.stdin.on('end', () => resolveFn(data));
+    });
+    const input: HookInput = raw.trim() ? parseHookInput(raw) : {};
+    const commandText = input.tool_input?.command;
+    if (typeof commandText !== 'string' || !input.cwd) return;
+    const { homeRelativeLeak, leakMessage } = await import(resolve(PLUGIN_ROOT, 'mcp-server/src/knowledge/bash-guard'));
+    const leak = homeRelativeLeak(commandText, input.cwd, FOLDERS.HOME);
+    if (leak) {
+      console.error(leakMessage(leak, input.cwd, FOLDERS.HOME));
+      process.exit(2);
+    }
+    return;
+  }
+
   if (group === 'session-start') {
     const allArgs = [command, ...args].filter((a): a is string => Boolean(a));
     const localFlag = (name: string): string | undefined => {
@@ -488,14 +589,23 @@ async function run(): Promise<void> {
     };
 
     const hookProtocol = localFlag('hook-protocol');
-    if (hookProtocol !== undefined && hookProtocol !== 'claude') {
-      throw new Error(`Unknown --hook-protocol: ${hookProtocol} (supported: claude)`);
+    if (hookProtocol !== undefined && hookProtocol !== 'claude' && hookProtocol !== 'codex') {
+      throw new Error(`Unknown --hook-protocol: ${hookProtocol} (supported: claude, codex)`);
     }
 
-    const { sessionStart } = await import(resolve(PLUGIN_ROOT, 'mcp-server/src/knowledge/session-start'));
-    const result = await sessionStart();
+    const { sessionStart, sessionStartCodex } = await import(
+      resolve(PLUGIN_ROOT, 'mcp-server/src/knowledge/session-start')
+    );
+    // Only Claude Code's terminal is known to render the banner's color and to draw the mods' prompt row;
+    // the banner leaves nudges and alerts to the row once the row has shown it fetches them.
+    const isTerminal = hookProtocol === 'claude' && process.env.CLAUDE_CODE_ENTRYPOINT === 'cli';
+    const { rowDraws } = await import(resolve(PLUGIN_ROOT, 'mcp-server/src/notices/notices'));
+    const result =
+      hookProtocol === 'codex'
+        ? await sessionStartCodex()
+        : await sessionStart({ promptRow: isTerminal && rowDraws(), color: isTerminal });
 
-    if (hookProtocol === 'claude') {
+    if (hookProtocol === 'claude' || hookProtocol === 'codex') {
       process.stdout.write(
         JSON.stringify({
           systemMessage: result.systemMessage,
@@ -535,7 +645,7 @@ async function run(): Promise<void> {
     const mode = localFlag('mode');
     if (mode !== 'session-end' && mode !== 'pre-compact') {
       throw new Error(
-        'Usage: kevin session-capture --mode=session-end|pre-compact [--hook-protocol=claude] [--transcript=PATH --cwd=PATH --session-id=X] [--format=claude]'
+        `Usage: ${CLI} session-capture --mode=session-end|pre-compact [--hook-protocol=claude|codex] [--transcript=PATH --cwd=PATH --session-id=X] [--format=claude|codex]`
       );
     }
 
@@ -544,7 +654,8 @@ async function run(): Promise<void> {
     let cwd: string;
     let sessionId: string;
 
-    if (hookProtocol === 'claude') {
+    // Codex's hook payload uses Claude's field names (session_id, transcript_path, cwd).
+    if (hookProtocol === 'claude' || hookProtocol === 'codex') {
       const raw = await new Promise<string>((resolveFn) => {
         let data = '';
         process.stdin.setEncoding('utf-8');
@@ -553,7 +664,9 @@ async function run(): Promise<void> {
       });
       const parsed = parseHookInput(raw);
       transcriptPath = parsed.transcript_path ?? '';
-      cwd = parsed.cwd ?? '';
+      // Claude reports the shell's cwd, which a Bash `cd` moves; the session lives where
+      // it was launched, which the host exports separately. Codex's cwd is stable.
+      cwd = (hookProtocol === 'claude' ? process.env.CLAUDE_PROJECT_DIR : undefined) ?? parsed.cwd ?? '';
       sessionId = parsed.session_id ?? 'unknown';
     } else if (hookProtocol) {
       throw new Error(`Unknown --hook-protocol: ${hookProtocol}`);
@@ -563,9 +676,9 @@ async function run(): Promise<void> {
       sessionId = localFlag('session-id') ?? 'cli';
     }
 
-    const formatFlag = localFlag('format');
-    if (formatFlag !== undefined && formatFlag !== 'claude') {
-      throw new Error(`Unknown --format: ${formatFlag} (supported: claude)`);
+    const formatFlag = localFlag('format') ?? (hookProtocol === 'codex' ? 'codex' : undefined);
+    if (formatFlag !== undefined && formatFlag !== 'claude' && formatFlag !== 'codex') {
+      throw new Error(`Unknown --format: ${formatFlag} (supported: claude, codex)`);
     }
 
     const { captureSession } = await import(resolve(PLUGIN_ROOT, 'mcp-server/src/knowledge/session-capture'));
@@ -578,7 +691,6 @@ async function run(): Promise<void> {
     });
 
     if (hookProtocol === 'claude') {
-      // Original script emitted a systemMessage for pre-compact (when saved). SessionEnd stays silent. Preserve.
       if (result.saved && mode === 'pre-compact') {
         const systemMessage = `💾 Saved ${result.turns} turn${result.turns === 1 ? '' : 's'} to ${result.filename}`;
         process.stdout.write(
@@ -624,6 +736,25 @@ async function run(): Promise<void> {
     return;
   }
 
+  if (group === 'notices') {
+    const { OUTCOMES, recordOutcome, stampRow } = await import(resolve(PLUGIN_ROOT, 'mcp-server/src/notices/ledger'));
+    if (command === 'record') {
+      const id = args.find((arg) => !arg.startsWith('--'));
+      const outcome = flag('outcome');
+      if (!id || !/^[a-z][a-z0-9-]*$/.test(id) || !OUTCOMES.includes(outcome)) {
+        console.error(`Usage: ${CLI} notices record <id> --outcome=${OUTCOMES.join('|')}`);
+        process.exit(1);
+      }
+      recordOutcome(id, outcome);
+    } else if (command === '--row') {
+      stampRow();
+    }
+    // `record` prints the list too, so a snooze redraws from the one call.
+    const { collectNotices } = await import(resolve(PLUGIN_ROOT, 'mcp-server/src/notices/notices'));
+    console.log(JSON.stringify(await collectNotices()));
+    return;
+  }
+
   if (group === 'prune') {
     const { pruneMemory } = await import(resolve(PLUGIN_ROOT, 'mcp-server/src/knowledge/prune'));
     await pruneMemory();
@@ -656,7 +787,7 @@ async function run(): Promise<void> {
     if (command === 'list') {
       const repoPath = args.find((a) => !a.startsWith('--'));
       if (!repoPath) {
-        throw new Error('Usage: kevin worktree list <repoPath>');
+        throw new Error(`Usage: ${CLI} worktree list <repoPath>`);
       }
       const { listWorktrees } = await import(resolve(PLUGIN_ROOT, 'mcp-server/src/worktree/setup'));
       console.log(JSON.stringify(listWorktrees({ repoPath }), null, 2));
@@ -667,7 +798,7 @@ async function run(): Promise<void> {
     if (command === 'remove') {
       const worktreePath = args.find((a) => !a.startsWith('--'));
       if (!worktreePath) {
-        throw new Error('Usage: kevin worktree remove <worktreePath> [--delete-branch] [--force] [--dry-run]');
+        throw new Error(`Usage: ${CLI} worktree remove <worktreePath> [--delete-branch] [--force] [--dry-run]`);
       }
       const { removeWorktree } = await import(resolve(PLUGIN_ROOT, 'mcp-server/src/worktree/setup'));
       console.log(
@@ -688,7 +819,7 @@ async function run(): Promise<void> {
     const repoPath = command;
     const branch = flag('branch');
     if (!repoPath || !branch) {
-      throw new Error('Usage: kevin worktree <repoPath> --branch=BRANCH [--base=REF] [--slug=SLUG] [--extra=sub1,sub2]');
+      throw new Error(`Usage: ${CLI} worktree <repoPath> --branch=BRANCH [--base=REF] [--slug=SLUG] [--extra=sub1,sub2]`);
     }
     const { setupWorktree } = await import(resolve(PLUGIN_ROOT, 'mcp-server/src/worktree/setup'));
     console.log(

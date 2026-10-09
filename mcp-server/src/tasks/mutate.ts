@@ -1,4 +1,4 @@
-import { FOLDERS, TIMEZONE } from '@/config';
+import { AGENT_SLUG, FOLDERS, TIMEZONE } from '@/config';
 import { createLogger } from '@/shared/log';
 import {
   PostWriteDriftError,
@@ -13,6 +13,7 @@ import { writeFileAtomic } from '@/shared/utils';
 import { existsSync, readFileSync, renameSync } from 'fs';
 import { dirname, join } from 'path';
 import { withDashboardBatch, writeDashboardSafe } from './dashboard';
+import { normalizeHorizon } from './horizon';
 import { buildTaskMap, rewriteLinks } from './link';
 import type { ScanResult } from './resolve';
 import { findTaskById, getNextId } from './scan';
@@ -121,12 +122,13 @@ export const createTask = (opts: CreateTaskOptions): TaskFile => {
   const filePath = join(FOLDERS.PROJECTS, opts.project, 'tasks', fileName);
 
   const fm: TaskFrontmatter = {
-    ...defaultFrontmatter(opts.project, opts.title, opts.assignee ?? ['kevin']),
+    ...defaultFrontmatter(opts.project, opts.title, opts.assignee ?? [AGENT_SLUG]),
     id,
     ...(opts.priority && { priority: opts.priority }),
     ...(opts.type && { type: opts.type }),
     ...(opts.labels && { labels: opts.labels }),
     ...(opts.due && { due: opts.due }),
+    ...(opts.horizon && { horizon: normalizeHorizon(opts.horizon) }),
     ...(opts.depends_on && { depends_on: opts.depends_on }),
     ...(opts.blocked_by && { blocked_by: opts.blocked_by }),
     ...(opts.parent && { parent: opts.parent })
@@ -149,9 +151,14 @@ export const createTask = (opts: CreateTaskOptions): TaskFile => {
 // ── Update ────────────────────────────────────────────────────────────
 // Surgical: only frontmatter is modified, body is untouched.
 
-export const updateTask = (id: string, fields: Partial<Omit<TaskFrontmatter, 'id' | 'schema' | 'created'>>): void => {
+export const updateTask = (
+  id: string,
+  requested: Partial<Omit<TaskFrontmatter, 'id' | 'schema' | 'created'>>
+): void => {
   const task = findTaskById(id);
   if (!task) throw new Error(`Task not found: ${id}`);
+  const fields =
+    requested.horizon === undefined ? requested : { ...requested, horizon: normalizeHorizon(requested.horizon) };
 
   // Validate status transitions
   if (fields.status && fields.status !== task.frontmatter.status) {
@@ -275,7 +282,7 @@ const applyBucket = (rule: ApplyRule): string[] => {
       } else {
         updateTask(task.frontmatter.id, rule.update(task));
       }
-      appendThread(task.frontmatter.id, 'kevin', rule.message(task), 'warning');
+      appendThread(task.frontmatter.id, AGENT_SLUG, rule.message(task), 'warning');
       ids.push(task.frontmatter.id);
     } catch (err) {
       log.error(`Failed to apply ${rule.stage} to ${task.frontmatter.id}`, err);

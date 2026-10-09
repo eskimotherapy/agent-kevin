@@ -1,18 +1,19 @@
 ---
 name: configure-skills
-description: Configure Kevin's optional skill packs (SEO, Browser, Database, GitHub, API) or author a brand-new custom skill. The pack skills ship with the plugin and auto-load — this skill just wires up API keys, MCP server registrations, database connections, and tool permissions. Custom-authored skills land in `<HOME>/.claude/skills/<name>/`. Invoked at the end of /agent-kevin:init or any time after.
-disable-model-invocation: true
-allowed-tools: Read, Write, Edit, AskUserQuestion, Bash(mkdir *), Bash(cat *), Bash(ls *), Bash(rm *), Bash(rmdir *), Bash(bunx skills *), Bash(test *), Bash(head *)
+description: Configure Kevin's optional skill packs (SEO, Browser, Database, GitHub, API, Xcode) or author a brand-new custom skill. The pack skills ship with the plugin and auto-load — this skill just wires up API keys, MCP server registrations, database connections, coding rules, and tool permissions. Custom-authored skills land in `<HOME>/.claude/skills/<name>/`. Invoked at the end of /agent-kevin:init or any time after. Triggers on "set up the SEO pack", "add my SerpAPI key", "configure a pack", "turn off the database pack", or /configure-skills.
+allowed-tools: Read, Write, Edit, AskUserQuestion, Bash(mkdir *), Bash(cat *), Bash(cp *), Bash(ls *), Bash(rm *), Bash(rmdir *), Bash(bunx skills *), Bash(test *), Bash(head *), Bash(command -v *), Bash(bun -e *), Bash(sw_vers *), Bash(xcode-select -p), Bash(xcodebuild -version), Bash(xcrun -f *), Bash(xcrun mcp-server status)
 ---
 
 # Configure Skills
 
+> **Plugin root.** Claude Code fills in `CLAUDE_PLUGIN_ROOT`; Codex leaves it unset. Under Codex, read every `CLAUDE_PLUGIN_ROOT` path in this skill and its playbooks as this skill's base directory two levels up (the `<skill>` block's `<path>`).
+
 This skill manages Kevin's optional capabilities. Use it to:
-1. **Configure a pack** (SEO, Browser, Database, GitHub, or API) — writes API keys, registers MCP servers, sets up database connections, grants tool permissions
+1. **Configure a pack** (SEO, Browser, Database, GitHub, API, or Xcode) — writes API keys, registers MCP servers, sets up database connections, seeds coding rules, grants tool permissions
 2. **Deconfigure a pack** — revokes keys/MCP/permissions (the pack's SKILL.md files stay; they ship with the plugin)
 3. **Author a brand-new custom skill** — writes a new SKILL.md to your `<HOME>/.claude/skills/`
 
-> **What this skill does NOT do:** copy pack skills around. The 6 SEO skills (and the Browser pack's underlying MCP tools) are part of the plugin itself, `<plugin>/skills/*` auto-loads when the plugin is enabled. Configuring a pack means setting up the keys/servers/permissions those skills need to actually work. For authoring brand-new custom skills, use Claude Code's native `skill-creator` plugin (Kevin does not duplicate that surface). Third-party skill libraries install via skills.sh (Section F).
+> **What this skill does NOT do:** copy pack skills around. The `seo` skill, `wordpress-rest` (and the Browser pack's underlying MCP tools) are part of the plugin itself, `<plugin>/skills/*` auto-loads when the plugin is enabled. Configuring a pack means setting up the keys/servers/permissions those skills need to actually work. For authoring brand-new custom skills, use Claude Code's native `skill-creator` plugin (Kevin does not duplicate that surface). Third-party skill libraries install via skills.sh (Section F).
 
 ---
 
@@ -20,15 +21,16 @@ This skill manages Kevin's optional capabilities. Use it to:
 
 ```bash
 HOME_DIR="${KEVIN_HOME:-${AGENT_HOME:-$PWD}}"
-[ -d "$HOME_DIR/.kevin" ] || echo "NOT_AN_AGENT_HOME: $HOME_DIR"
-# NOT_AN_AGENT_HOME → STOP before any write: no .kevin/ data dir means this
-# isn't this agent's scaffolded home. Tell the operator to set KEVIN_HOME or
-# relaunch from the agent home (or run /agent-kevin:init first on a fresh
-# machine).
+[ -f "$HOME_DIR/.state/version.json" ] || [ -f "$HOME_DIR/.state/knowledge.json" ] || echo "NOT_AN_AGENT_HOME: $HOME_DIR"
+# NOT_AN_AGENT_HOME → STOP before any write: no marked .state/ data dir means
+# this isn't this agent's scaffolded home. A $HOME_DIR/.kevin/ means a pre-0.7.0
+# home: tell the operator to run /agent-kevin:upgrade first, which moves it to
+# .state/. Otherwise tell them to set KEVIN_HOME or relaunch from the
+# agent home (or run /agent-kevin:init first on a fresh machine).
 SKILLS_DIR="$HOME_DIR/.claude/skills"
 PROJECT_SETTINGS="$HOME_DIR/.claude/settings.json"
 SETTINGS_FILE="$HOME_DIR/.claude/settings.local.json"
-SECRETS_ENV="$HOME_DIR/.kevin/secrets/.env"
+SECRETS_ENV="$HOME_DIR/.state/secrets/.env"
 MCP_FILE="$HOME_DIR/.mcp.json"
 
 mkdir -p "$HOME_DIR/.claude"
@@ -37,14 +39,14 @@ mkdir -p "$HOME_DIR/.claude"
 **File-purpose summary** (wrong file = leaked secrets or unportable config):
 
 - `$PROJECT_SETTINGS` → permission allow-list (so configured tools don't trigger a confirm prompt on each use). Committable, non-secret.
-- `$SECRETS_ENV` → **API keys + DB connection strings** (dotenv `KEY=value` lines), `.kevin/secrets/.env`. 0600, deny-gated, gitignored; Kevin's config loader surfaces these into `process.env` at boot. This is where every credential goes.
+- `$SECRETS_ENV` → **API keys + DB connection strings** (dotenv `KEY=value` lines), `.state/secrets/.env`. 0600, deny-gated, gitignored; Kevin's config loader surfaces these into `process.env` at boot. This is where every credential goes.
 - `$SETTINGS_FILE` → **private** runtime config in an `env` block (`AGENT_CODE_PATH`, `AGENT_GIT_REPOS`, `GSC_SITE_URL`, `MARKDOWN_URL`, tunables). Plant HOME-scoped keys under the shared `AGENT_*` spelling; the agent's own prefix (`KEVIN_*`) is a valid override the operator may already be using — never rewrite an existing prefixed key. Gitignored because it's machine-local, **not** because it's a secrets store — credentials never go here. `GSC_SITE_URL` lives here because it's a site URL (not a credential) that Bash-based SEO skills read from the environment.
 - `$MCP_FILE` → `<HOME>/.mcp.json` at the project root (NOT inside `.claude/`). Claude Code reads project MCP servers from this exact location. A file at `.claude/mcp.json` is silently ignored.
 - `$SKILLS_DIR` → where third-party skill libraries (Section F) land. Pack skills do NOT live here, they live in the plugin source.
 
 The `NOT_AN_AGENT_HOME` probe above is the only setup check — don't add a second one keyed
-on `CLAUDE.md`. Init writes the operating manual to `CLAUDE.local.md` when a `CLAUDE.md`
-already exists, so an initialized home can legitimately have no `CLAUDE.md`, and telling
+on the manual's filename. The manual is `AGENTS.md` since 0.4.0 and was `CLAUDE.md` (or
+`CLAUDE.local.md`) before, so an initialized home can legitimately lack any one of them, and telling
 that operator to run init would offer to overwrite the identity files they already have.
 The data dir is the marker; it is the same one the resolver and every runtime guard use.
 
@@ -55,7 +57,7 @@ The data dir is the marker; it is the same one the resolver and every runtime gu
 `AskUserQuestion`:
 
 > **What would you like to do?**
-> - Configure a skill pack (SEO / Browser / Database / GitHub / API)
+> - Configure a skill pack (SEO / Browser / Database / GitHub / API / Xcode — Xcode on macOS only)
 > - Register an external remote MCP server (hardened wrapper → `<HOME>/.mcp.json`)
 > - Install third-party skill libraries (via skills.sh)
 > - Deconfigure a skill pack
@@ -73,43 +75,46 @@ Branch into the matching section below. For authoring brand-new custom skills (n
 
 > **Which pack(s) to configure?** Tick any combination.
 >
-> - ☐ SEO — 6 SEO skills + the `google-search-audit` composite (already loaded; this walks API key + permission setup)
-> - ☐ Browser **(recommended)** — Perplexity research + Playwright tool permissions
+> - ☐ SEO — the `seo` skill (audit, Search Console, PageSpeed, SERP, rank) and `wordpress-rest` (already loaded; this walks API key + permission setup)
+> - ☐ Browser **(recommended)** — Playwright tool permissions + optional Perplexity search (briefings fall back to the built-in web search without it)
 > - ☐ Database — connect Kevin to one or more Postgres databases (read-only `database_list`/`database_schema`/`database_query` + `database_fork` to clone a local DB for risky schema work)
-> - ☐ GitHub — read-only PR + GitHub Actions access (`github_pr_*`, `github_run_*`) so Kevin can review PRs and diagnose failing CI builds
-> - ☐ API — draft API requests as file-based collections you fire yourself (Bruno visual client or plain curl scripts). No keys or permissions; this walks the adapter setup.
+> - ☐ GitHub — read-only PR + GitHub Actions access (`github_pr_*`, `github_run_*`) so Kevin can review PRs, walk their own, and brief a second model on them or on any branch (the `engineer` skill's PR playbooks and the `adversarial-review` skill) and diagnose failing CI builds
+> - ☐ API — draft API requests as file-based collections you fire yourself (Bruno or Postman visual clients, or plain curl scripts). No keys or permissions; this walks the adapter setup.
+> - ☐ Xcode — build, test, run and debug Apple apps and Swift packages through Apple's Xcode MCP server, plus the sandbox and permission posture that makes the toolchain reachable. **macOS with Xcode 27 or later** (the headless server ships there). No API key.
 > - ☐ Third-party libraries — clone separately-authored skill libraries (e.g. SEO/GEO from `aaron-he-zhu`, marketing playbooks from `coreyhaines31`) into `<HOME>/.claude/skills/`. Apache-2.0 licensed.
 
-If nothing is ticked, cancel and return to Step 1. Otherwise run the matching sub-section(s) below in order: SEO (A.2a) → Browser (A.2b) → Database (A.2c) → GitHub (A.2d) → API (A.2e) → Third-party (Section F).
+**Never offer the Xcode tick on Windows, WSL2 or Linux.** Render it only when `$KEVIN_OS` = `macos` (or `[ "$(uname -s)" = "Darwin" ]`); on every other host drop the row entirely rather than showing a pack that can only fail. The A.2f preflight is a second wall, but a Windows operator should never see the option in the first place.
+
+If nothing is ticked, cancel and return to Step 1. Otherwise run the matching sub-section(s) below in order: SEO (A.2a) → Browser (A.2b) → Database (A.2c) → GitHub (A.2d) → API (A.2e) → Xcode (A.2f) → Third-party (Section F).
 
 ### A.2a — SEO pack walk
 
-**Tool-name prefix convention** — important: the plugin bundles a single MCP server (`kevin`), so all its tools use the **plugin-namespaced** prefix `mcp__plugin_agent-kevin_kevin__<tool>` (e.g., `mcp__plugin_agent-kevin_kevin__serpapi_search`, `mcp__plugin_agent-kevin_kevin__web_search`). The shorter `mcp__kevin__<tool>` form looks correct but won't match anything at runtime — Claude Code prefixes plugin-provided servers with `plugin_<plugin-name>_<server-name>`. Tools from servers registered in `<HOME>/.mcp.json` (none required by Kevin's first-party packs) would use the plain `mcp__<server>__<tool>` form. The "Permissions to grant" column below uses the correct form for each.
+**Tool-name prefix convention** — important: the plugin bundles a single MCP server (`kevin`), so all its tools use the **plugin-namespaced** prefix `mcp__plugin_agent-kevin_kevin__<tool>` (e.g., `mcp__plugin_agent-kevin_kevin__serpapi_search`, `mcp__plugin_agent-kevin_kevin__web_search`). The shorter `mcp__kevin__<tool>` form looks correct but won't match anything at runtime — Claude Code prefixes plugin-provided servers with `plugin_<plugin-name>_<server-name>`. Tools from servers registered in `<HOME>/.mcp.json` use the plain `mcp__<server>__<tool>` form — the Xcode pack (A.2f) is the one first-party pack that registers there, so its grants read `mcp__xcode__<tool>`. The "Permissions to grant" column below uses the correct form for each.
 
-| Skill | Backed by | Required key(s) | Extra permission to grant |
+| Capability (`seo` playbook) | Backed by | Required key(s) | Extra permission to grant |
 |---|---|---|---|
-| `serpapi` | `mcp__plugin_agent-kevin_kevin__serpapi_search` | `SERPAPI_KEY` (https://serpapi.com) | _granted by this SEO walk_ |
-| `open-page-rank` | `mcp__plugin_agent-kevin_kevin__open_page_rank` | `OPENPAGERANK_API_KEY` (https://openpagerank.com) | _granted by this SEO walk_ |
-| `google-search-console` | `mcp__plugin_agent-kevin_kevin__gsc_*` | Google OAuth + `GSC_SITE_URL` | _granted by this SEO walk_ |
-| `google-page-speed` | `mcp__plugin_agent-kevin_kevin__page_speed_*` | Google OAuth (shared with GSC) | _granted by this SEO walk_ |
-| `wordpress-rest` | direct `curl` | none | `Bash(curl https://<host>/*)` + `Bash(curl * https://<host>/*)`, where `<host>` is derived from `GSC_SITE_URL`. Only granted if `google-search-console` was configured this run (so `GSC_SITE_URL` is set). Otherwise curl confirms per-call. |
-| `google-search-audit` | composite (uses tools above) | shares the keys above | _granted by this SEO walk_ |
+| SERP (`serp`): live Google results | `mcp__plugin_agent-kevin_kevin__serpapi_search` | `SERPAPI_KEY` (https://serpapi.com) | _granted by this SEO walk_ |
+| Rank (`rank`): domain authority | `mcp__plugin_agent-kevin_kevin__open_page_rank` | `OPENPAGERANK_API_KEY` (https://openpagerank.com) | _granted by this SEO walk_ |
+| Search Console (`console`): queries and indexing | `mcp__plugin_agent-kevin_kevin__gsc_*` | Google OAuth + `GSC_SITE_URL` | _granted by this SEO walk_ |
+| PageSpeed (`speed`): Core Web Vitals | `mcp__plugin_agent-kevin_kevin__page_speed_*` | Google OAuth (shared with Search Console) | _granted by this SEO walk_ |
+| Audit (`audit`) | the tools above | shares the keys above | nothing extra |
+| the `wordpress-rest` skill | direct `curl` | none | `Bash(curl https://<host>/*)` + `Bash(curl * https://<host>/*)`, where `<host>` is derived from `GSC_SITE_URL`. Only granted if Search Console was configured this run (so `GSC_SITE_URL` is set). Otherwise curl confirms per-call. |
 
 **`/agent-kevin:init` only pre-grants the always-on core MCP tools** — `ping`, `compile_*`, `task_*`, `links_rewrite`, `memory_prune`. The SEO-gated tools (`serpapi_search`, `open_page_rank`, `gsc_*`, `page_speed_*`, `google_auth`) land in `permissions.allow` only when this SEO walk runs, and only if the user activates the pack (no per-call confirm prompts after that).
 
-The walk handles three concrete tasks per skill:
+The walk handles these tasks per capability:
 1. Add SEO-gated MCP tool grants to `$PROJECT_SETTINGS` → `permissions.allow` (§E).
-2. Ensure the secret store exists and tell the user which lines to add: the **secret** keys `SERPAPI_KEY` + `OPENPAGERANK_API_KEY` → `.kevin/secrets/.env` (§D.1 — Claude can't read/edit the gated file; the user adds the lines); the **non-secret** `GSC_SITE_URL` → `$SETTINGS_FILE` `env` (§D.2, Claude-writable). Never overwrite a filled value.
+2. Ensure the secret store exists and tell the user which lines to add: the **secret** keys `SERPAPI_KEY` + `OPENPAGERANK_API_KEY` → `.state/secrets/.env` (§D.1 — Claude can't read/edit the gated file; the user adds the lines); the **non-secret** `GSC_SITE_URL` → `$SETTINGS_FILE` `env` (§D.2, Claude-writable). Never overwrite a filled value.
 3. Surface the Google OAuth file-drop flow (no value passes through chat).
 4. If `GSC_SITE_URL` is set, add host-scoped curl grants for `wordpress-rest` (locked to the user's actual site, not blanket `Bash(curl *)`).
 
-> **Never prompt for API key values in chat.** Even with the session-capture redaction hook, pasted keys touch the transcript and the Anthropic API. The walk surfaces *which keys are needed* and *where to fill them* (secrets → `.kevin/secrets/.env`; `GSC_SITE_URL` → `settings.local.json` `env`); the user fills the value via editor. The session-capture redactor (exact-match against `.kevin/secrets/.env` values, plus known prefixes `pplx-…`, `sk-…`, `AIza…`) is a defense-in-depth net, not a license to ask.
+> **Never prompt for API key values in chat.** Even with the session-capture redaction hook, pasted keys touch the transcript and the Anthropic API. The walk surfaces *which keys are needed* and *where to fill them* (secrets → `.state/secrets/.env`; `GSC_SITE_URL` → `settings.local.json` `env`); the user fills the value via editor. The session-capture redactor (exact-match against `.state/secrets/.env` values, plus known prefixes `pplx-…`, `sk-…`, `AIza…`) is a defense-in-depth net, not a license to ask.
 
-Walk the 4 skills that *need keys* one at a time. For each, `AskUserQuestion`:
+Walk the 4 capabilities that *need keys* one at a time (SERP, Rank, Search Console, PageSpeed). For each, `AskUserQuestion`:
 
-> **Activate `<skill-name>`?**
-> Description: `<one-line summary from the SKILL.md frontmatter>`
-> Requires: `<key name(s)>` — secrets go in `.kevin/secrets/.env`, `GSC_SITE_URL` in `.claude/settings.local.json` (you fill after init via editor)
+> **Activate `<capability>`?**
+> Description: `<its one-line summary from the table above>`
+> Requires: `<key name(s)>` — secrets go in `.state/secrets/.env`, `GSC_SITE_URL` in `.claude/settings.local.json` (you fill after init via editor)
 >
 > - Yes — grant tool permissions + ensure placeholder exists
 > - Skip (no permission grant, no placeholder)
@@ -121,19 +126,19 @@ If yes:
   1. Open [Google Cloud Console → APIs & Services → Credentials](https://console.cloud.google.com/apis/credentials).
   2. Pick (or create) a project. Under **Library**, enable the **Search Console API** and **PageSpeed Insights API**.
   3. **Credentials** → **Create Credentials** → **OAuth client ID** → application type **Desktop app** → Create → download the JSON.
-  4. Move the file to `$HOME_DIR/.kevin/secrets/google/google-oauth-client.json` (`mkdir -p` the dir if missing).
+  4. Move the file to `$HOME_DIR/.state/secrets/google/google-oauth-client.json` (`mkdir -p` the dir if missing).
   5. Set `GSC_SITE_URL` in `$SETTINGS_FILE` env block via editor.
   6. Inside Claude Code (after relaunch), run `mcp__plugin_agent-kevin_kevin__google_auth`. A browser tab opens, the user grants access, the refresh token is minted and persisted alongside the client JSON.
 
   After that, all `gsc_*` and `page_speed_*` tools work without re-prompting.
 
 - Grant the matching MCP tool entries to `permissions.allow` via §E. Granular mapping:
-  - `serpapi` → `mcp__plugin_agent-kevin_kevin__serpapi_search`
-  - `open-page-rank` → `mcp__plugin_agent-kevin_kevin__open_page_rank`
-  - `google-search-console` → `mcp__plugin_agent-kevin_kevin__gsc_inspect`, `gsc_query`, `gsc_sites`, `google_auth`
-  - `google-page-speed` → `mcp__plugin_agent-kevin_kevin__page_speed_audit`, `page_speed_psi`, `google_auth` (deduped if GSC also chosen)
+  - SERP → `mcp__plugin_agent-kevin_kevin__serpapi_search`
+  - Rank → `mcp__plugin_agent-kevin_kevin__open_page_rank`
+  - Search Console → `mcp__plugin_agent-kevin_kevin__gsc_inspect`, `gsc_query`, `gsc_sites`, `google_auth`
+  - PageSpeed → `mcp__plugin_agent-kevin_kevin__page_speed_audit`, `page_speed_psi`, `google_auth` (deduped if Search Console also chosen)
 
-**For `wordpress-rest`:** if `GSC_SITE_URL` was set this run (the user configured `google-search-console`), derive the bare host and grant two scoped curl patterns via §E. This lets `wordpress-rest` call the user's own WP REST endpoints without re-prompting, without authorising curl to arbitrary hosts. Pure-prompt third-party SEO/content skills (e.g., `content-quality-auditor`, `seo-content-writer`) are NOT bundled with this plugin — install them via Section F if you want them.
+**For `wordpress-rest`:** if `GSC_SITE_URL` was set this run (the user configured Search Console), derive the bare host and grant two scoped curl patterns via §E. This lets `wordpress-rest` call the user's own WP REST endpoints without re-prompting, without authorising curl to arbitrary hosts. Pure-prompt third-party SEO/content skills (e.g., `content-quality-auditor`, `seo-content-writer`) are NOT bundled with this plugin — install them via Section F if you want them.
 
 ```bash
 # Normalise GSC_SITE_URL into a bare host. Handles both forms GSC accepts:
@@ -149,25 +154,25 @@ Then via §E, add to `$PROJECT_SETTINGS` → `permissions.allow`:
 - `Bash(curl https://<HOST>/*)` — naked curl invocation
 - `Bash(curl * https://<HOST>/*)` — curl with one or more flags before the URL (e.g. `curl -sS -f https://<HOST>/wp-json/...`)
 
-If `GSC_SITE_URL` is NOT set (user skipped GSC config), skip the curl grant — wordpress-rest's calls will confirm per-call and the user can "Always allow" the specific pattern manually.
+If `GSC_SITE_URL` is NOT set (user skipped Search Console), skip the curl grant — wordpress-rest's calls will confirm per-call and the user can "Always allow" the specific pattern manually.
 
-After all keyed skills processed, print a summary:
+After all keyed capabilities are processed, print a summary:
 
 ```
 ✅ SEO pack activated.
 
 Tool permissions granted:  <list of MCP tools added to settings.json>
-Secret lines to add:       SERPAPI_KEY, OPENPAGERANK_API_KEY  (add to .kevin/secrets/.env)
+Secret lines to add:       SERPAPI_KEY, OPENPAGERANK_API_KEY  (add to .state/secrets/.env)
 Config placeholder ready:  GSC_SITE_URL  (in .claude/settings.local.json)
-Google OAuth:              <pending: drop client JSON to .kevin/secrets/google/google-oauth-client.json, then run `mcp__plugin_agent-kevin_kevin__google_auth` after relaunch>
+Google OAuth:              <pending: drop client JSON to .state/secrets/google/google-oauth-client.json, then run `mcp__plugin_agent-kevin_kevin__google_auth` after relaunch>
 
-Fill SERPAPI_KEY + OPENPAGERANK_API_KEY in <HOME>/.kevin/secrets/.env, GSC_SITE_URL in <HOME>/.claude/settings.local.json — never paste them into chat.
+Fill SERPAPI_KEY + OPENPAGERANK_API_KEY in <HOME>/.state/secrets/.env, GSC_SITE_URL in <HOME>/.claude/settings.local.json — never paste them into chat.
 ```
 
 ### A.2b — Browser pack walk
 
 The Browser pack has two pieces, each independently activatable:
-1. **Perplexity** — grant `web_search` permission + ensure `PERPLEXITY_API_KEY` placeholder.
+1. **Perplexity (optional)** — grant `web_search` permission + ensure `PERPLEXITY_API_KEY` placeholder. Without it, the briefings search through the host's built-in web search; the key adds recency, domain and country filters and dated results.
 2. **Playwright + browser-flows** — grant `browser_{screenshot,pdf,record}` + `browser_flows` permissions (no key; Chromium runs locally).
 
 Neither is pre-granted by `/init` anymore — they only land when the user activates the matching piece.
@@ -177,14 +182,14 @@ Neither is pre-granted by `/init` anymore — they only land when the user activ
 `AskUserQuestion`:
 
 > **Activate Perplexity search?**
-> Adds `mcp__plugin_agent-kevin_kevin__web_search` to `permissions.allow` and ensures `.kevin/secrets/.env` exists. You add the `PERPLEXITY_API_KEY=<value>` line via your editor after this completes (sign up at https://perplexity.ai/settings/api). The tool stays callable but returns "missing env var" until you fill it.
+> Adds `mcp__plugin_agent-kevin_kevin__web_search` to `permissions.allow` and ensures `.state/secrets/.env` exists. You add the `PERPLEXITY_API_KEY=<value>` line via your editor after this completes (sign up at https://perplexity.ai/settings/api). Optional: until you fill it, the tool returns "missing env var" and briefings use the host's built-in web search, which has no recency or country filter.
 >
 > - Yes — grant permission + ensure placeholder
 > - Skip (no permission grant, no placeholder)
 
 If yes:
 - Add `mcp__plugin_agent-kevin_kevin__web_search` to `permissions.allow` via §E.
-- Ensure the secret store exists via §D.1 and tell the user to add a `PERPLEXITY_API_KEY=<value>` line to `.kevin/secrets/.env` (Claude doesn't read/write the gated file).
+- Ensure the secret store exists via §D.1 and tell the user to add a `PERPLEXITY_API_KEY=<value>` line to `.state/secrets/.env` (Claude doesn't read/write the gated file).
 - **Do not** ask the user to paste the key value.
 - **Do not** touch `$MCP_FILE` — `web_search` lives inside the `kevin` MCP server, not a separate project-registered server.
 
@@ -226,9 +231,9 @@ After both pieces processed, print Browser pack summary.
 
 ### A.2c — Database pack walk
 
-Connects Kevin to one or more Postgres databases. Three read-only MCP tools (`database_list`, `database_schema`, `database_query`) plus one write tool, `database_fork` (clones a database via `CREATE DATABASE ... TEMPLATE` so you can make risky schema changes off a scratch copy — local servers only, remote hosts refused), are bundled with the plugin; this walk grants their permissions and sets up an **arbitrary number** of connections. Each connection is a `AGENT_DB_<NAME>` line whose value is a Postgres connection string. The connection string carries credentials, so it is **sensitive** — it lives in `.kevin/secrets/.env` (loaded into the environment at boot, where the db tools discover it); the walk only ensures that store exists, and the user adds the `AGENT_DB_<NAME>=<connection string>` line in their editor, never in chat.
+Connects Kevin to one or more Postgres databases. Three read-only MCP tools (`database_list`, `database_schema`, `database_query`) plus one write tool, `database_fork` (clones a database via `CREATE DATABASE ... TEMPLATE` so you can make risky schema changes off a scratch copy — local servers only, remote hosts refused), are bundled with the plugin; this walk grants their permissions and sets up an **arbitrary number** of connections. Each connection is a `AGENT_DB_<NAME>` line whose value is a Postgres connection string. The connection string carries credentials, so it is **sensitive** — it lives in `.state/secrets/.env` (loaded into the environment at boot, where the db tools discover it); the walk only ensures that store exists, and the user adds the `AGENT_DB_<NAME>=<connection string>` line in their editor, never in chat.
 
-> **Never prompt for connection-string values in chat.** A Postgres URL embeds a password (`postgres://user:pass@host/db`). The walk collects connection *names* only and surfaces *which* `AGENT_DB_<NAME>` keys to fill in `<HOME>/.kevin/secrets/.env`. The session-capture redactor masks DB URLs (and exact-matches `.kevin/secrets/.env` values) as defense-in-depth, but the safe move is to keep the value off the wire entirely.
+> **Never prompt for connection-string values in chat.** A Postgres URL embeds a password (`postgres://user:pass@host/db`). The walk collects connection *names* only and surfaces *which* `AGENT_DB_<NAME>` keys to fill in `<HOME>/.state/secrets/.env`. The session-capture redactor masks DB URLs (and exact-matches `.state/secrets/.env` values) as defense-in-depth, but the safe move is to keep the value off the wire entirely.
 
 **(1) Grant the db tool permissions.** Add all four to `permissions.allow` via §E. The first three are read-only; `database_fork` is the one write tool — it only acts on a local server (remote hosts refused) and clones rather than mutating existing data, so granting it with the pack is fine:
 - `mcp__plugin_agent-kevin_kevin__database_list`
@@ -243,7 +248,7 @@ Connects Kevin to one or more Postgres databases. Three read-only MCP tools (`da
 
 For each name the user gives:
 - Normalize it the way the tool resolves connections: upper-case and replace every non-alphanumeric character with `_`, then prefix `AGENT_DB_`. So `analytics` → `AGENT_DB_ANALYTICS`, `read-replica` → `AGENT_DB_READ_REPLICA`. (This matches `envKeyFor` in the plugin's `mcp-server/src/tools/database.ts`; the tool lowercases the suffix back to the connection name.)
-- Ensure the secret store exists (§D.1) and tell the user to add a `AGENT_DB_<NAME>=<connection string>` line to `.kevin/secrets/.env` in their editor. Claude doesn't read/write the gated file, so re-running to add a connection just surfaces the line(s) to add — it never clobbers existing ones.
+- Ensure the secret store exists (§D.1) and tell the user to add a `AGENT_DB_<NAME>=<connection string>` line to `.state/secrets/.env` in their editor. Claude doesn't read/write the gated file, so re-running to add a connection just surfaces the line(s) to add — it never clobbers existing ones.
 
 If the user adds zero connections, still grant the tool permissions and note that `database_list` will report none until they add a `AGENT_DB_<NAME>` env var.
 
@@ -253,23 +258,23 @@ If the user adds zero connections, still grant the tool permissions and note tha
 ✅ Database pack activated.
 
 Tool permissions granted:  database_list, database_query, database_schema  (read-only) + database_fork  (local clone)
-Connection lines to add:   AGENT_DB_<NAME1>, AGENT_DB_<NAME2>  (add to .kevin/secrets/.env)
+Connection lines to add:   AGENT_DB_<NAME1>, AGENT_DB_<NAME2>  (add to .state/secrets/.env)
 
 Each line is a Postgres connection string, e.g.:
   AGENT_DB_APP=postgres://user:pass@localhost:5432/app_dev
 
-Add these lines in <HOME>/.kevin/secrets/.env — never paste them into chat.
+Add these lines in <HOME>/.state/secrets/.env — never paste them into chat.
 Relaunch Claude Code, then run database_list to confirm Kevin sees them.
 Add more connections any time by re-running this walk.
 ```
 
 ### A.2d — GitHub pack walk
 
-Gives Kevin **read-only** GitHub access: list/view PRs and issues, read review threads, pull diffs, and diagnose failing GitHub Actions runs (the failed-step logs). Eleven MCP tools. Ten are `gh` reads with no write subcommands — commenting, creating PRs, merging, and re-running workflows stay a human-in-terminal activity by design. The eleventh, `github_fast_forward`, is also read-only *against GitHub* (one authenticated `git fetch`) but does mutate the operator's **local** checkouts: it fast-forwards their default branches, strictly forward-only, and reports rather than resolves anything dirty, diverged, or held by a worktree.
+Gives Kevin **read-only** GitHub access: list/view PRs and issues, read review threads, pull diffs, and diagnose failing GitHub Actions runs (the failed-step logs). The `engineer` skill's PR playbooks (review, replies, walkthrough) and the `adversarial-review` skill run on these tools. Eleven MCP tools. Ten are `gh` reads with no write subcommands — commenting, creating PRs, merging, and re-running workflows stay a human-in-terminal activity by design. The eleventh, `github_fast_forward`, is also read-only *against GitHub* (one authenticated `git fetch`) but does mutate the operator's **local** checkouts: it fast-forwards their default branches, strictly forward-only, and reports rather than resolves anything dirty, diverged, or held by a worktree.
 
-**Why a token, not `gh auth login`:** the tools shell out to `gh` from inside the MCP server (which runs outside the Claude Code sandbox, where `gh`'s keychain TLS would otherwise fail). They authenticate via `GITHUB_TOKEN` from `.kevin/secrets/.env` — a **secret**, so it follows the same editor-fill rule as every other credential.
+**Why a token, not `gh auth login`:** the tools shell out to `gh` from inside the MCP server (which runs outside the Claude Code sandbox, where `gh`'s keychain TLS would otherwise fail). They authenticate via `GITHUB_TOKEN` from `.state/secrets/.env` — a **secret**, so it follows the same editor-fill rule as every other credential.
 
-> **Never prompt for the token value in chat.** A PAT is a credential; pasting it touches the transcript and the Anthropic API. This walk grants tool permissions, ensures `.kevin/secrets/.env` exists, and surfaces the `GITHUB_TOKEN=` line + minting steps. The user fills the value in their editor.
+> **Never prompt for the token value in chat.** A PAT is a credential; pasting it touches the transcript and the Anthropic API. This walk grants tool permissions, ensures `.state/secrets/.env` exists, and surfaces the `GITHUB_TOKEN=` line + minting steps. The user fills the value in their editor.
 
 **(1) Grant the GitHub tool permissions.** Add all eleven to `permissions.allow` via §E (all read-only against GitHub):
 
@@ -288,7 +293,7 @@ Gives Kevin **read-only** GitHub access: list/view PRs and issues, read review t
 **(2) Surface the PAT minting steps.** `AskUserQuestion`:
 
 > **Activate GitHub (read-only)?**
-> Grants the `github_pr_*` / `github_issue_*` / `github_run_*` tool permissions, plus `github_fast_forward` — which fast-forwards your local checkouts' default branches during `/agent-kevin:sync` (forward-only; never resolves a dirty, diverged, or worktree-held branch). Ensures `.kevin/secrets/.env` exists. You add a `GITHUB_TOKEN=<value>` line via your editor after this completes. The tools stay callable but return "GITHUB_TOKEN not set" until you fill it.
+> Grants the `github_pr_*` / `github_issue_*` / `github_run_*` tool permissions, plus `github_fast_forward` — which fast-forwards your local checkouts' default branches during `/agent-kevin:sync` (forward-only; never resolves a dirty, diverged, or worktree-held branch). Ensures `.state/secrets/.env` exists. You add a `GITHUB_TOKEN=<value>` line via your editor after this completes. The tools stay callable but return "GITHUB_TOKEN not set" until you fill it.
 >
 > - Yes — grant permissions + ensure placeholder
 > - Skip (no permission grant, no placeholder)
@@ -332,11 +337,11 @@ Then surface these steps verbatim:
 Tool permissions granted:  github_pr_list, github_pr_view, github_pr_comments, github_pr_diff,
                            github_pr_checks, github_run_list, github_run_view, github_run_log,
                            github_issue_list, github_issue_view, github_fast_forward
-Secret line to add:        GITHUB_TOKEN  (add to .kevin/secrets/.env)
+Secret line to add:        GITHUB_TOKEN  (add to .state/secrets/.env)
 Default repo:              resolved from AGENT_CODE_PATH / AGENT_GIT_REPOS; override per-call with repo="owner/repo"
 
 Mint a fine-grained, READ-ONLY PAT (PRs·Issues·Metadata·Actions·Contents — NOT Workflows; no Checks exists),
-add it to <HOME>/.kevin/secrets/.env — never paste it into chat. Relaunch Claude Code to load it.
+add it to <HOME>/.state/secrets/.env — never paste it into chat. Relaunch Claude Code to load it.
 Requires the `gh` CLI on PATH (`brew install gh`).
 ```
 
@@ -349,21 +354,209 @@ The lightest pack: no API keys, no MCP tools, no permission grants. The `api-col
 > **How do you want to fire drafted API requests?**
 >
 > - ☐ Bruno **(recommended)** — visual client: open the collection once, click Send, watch tests pass/fail
+> - ☐ Postman — for teams already on it: requests land in the desktop app's Local View (Postman v12+)
 > - ☐ curl — zero-install: requests come as terminal-runnable scripts
 
 **(2) Bruno picked →** check the install — macOS: `ls /Applications | grep -i Bruno || which bru` · Windows (pwsh): `where.exe bru` or `Test-Path` on `$env:ProgramFiles\Bruno\Bruno.exe` / `$env:LOCALAPPDATA\Programs\bruno\Bruno.exe` · Linux: `which bruno || which bru`. If missing, offer to walk the install: macOS `brew install --cask bruno` · Windows `winget install -e --id Bruno.Bruno` (or `choco install bruno` / `scoop install bruno`) · [usebruno.com/downloads](https://www.usebruno.com/downloads). Then scaffold `<HOME>/reports/api/bruno/` if it doesn't exist (per `skills/api-collections/adapters/bruno.md`: `opencollection.yml` + `environments/default.yml` + `.env.example`) and tell the user to **Open Collection** in Bruno once, pointing at that folder.
 
-**(3) curl picked →** nothing to install (curl ships with macOS, Linux, and Windows 10+). Confirm the default root `<HOME>/reports/api/curl/` — scripts arrive per platform (`requests.sh` for bash, `requests.ps1` using `curl.exe` for PowerShell) with run commands included. This adapter is also the automatic fallback whenever no client is detected, so picking nothing still leaves the skill working.
+**(3) Postman picked →** check the install — macOS: `ls /Applications | grep -i Postman` (version: `defaults read /Applications/Postman.app/Contents/Info.plist CFBundleShortVersionString`, needs 12+) · Windows (pwsh): `Test-Path "$env:LOCALAPPDATA\Postman\Postman.exe"` · Linux: `which postman`. If missing or below 12, offer the install or update: macOS `brew install --cask postman` · Windows `winget install -e --id Postman.Postman` · [postman.com/downloads](https://www.postman.com/downloads/). Then scaffold `<HOME>/reports/api/postman/` if it doesn't exist (per `skills/api-collections/adapters/postman.md`: `postman/collections/` + `postman/environments/Local.environment.yaml`) and tell the user to open it once in Postman: **Files → Open folder** in a workspace of its own, then stay in Local View.
 
-**(4) Summary** (reflect what was picked):
+**(4) curl picked →** nothing to install (curl ships with macOS, Linux, and Windows 10+). Confirm the default root `<HOME>/reports/api/curl/` — scripts arrive per platform (`requests.sh` for bash, `requests.ps1` using `curl.exe` for PowerShell) with run commands included. This adapter is also the automatic fallback whenever no client is detected, so picking nothing still leaves the skill working.
+
+**(5) Summary** (reflect what was picked):
 
 ```
 ✅ API pack ready.
 
-Adapters:            Bruno (installed | install offered) · curl (always available)
+Adapters:            Bruno (installed | install offered) · Postman (installed | install offered) · curl (always available)
 Default collections: <HOME>/reports/api/bruno/  (open once in Bruno: Open Collection → this folder)
+                     <HOME>/reports/api/postman/  (open once in Postman: Files → Open folder → this folder)
                      <HOME>/reports/api/curl/   (terminal-runnable scripts)
 Permissions granted: none needed — authoring writes files only; Kevin never sends requests
+```
+
+### A.2f — Xcode pack walk
+
+**macOS with Xcode 27 or later.** Gives Kevin the ability to build, test, run, screenshot and debug Apple apps and Swift packages through **Apple's own Xcode MCP server**, running headless so no Xcode window is needed. Earlier Xcode versions ship only a bridge into a live Xcode process; the pack does not support them. Unlike the other packs this one is not about an API key: it is about reaching a toolchain the shell sandbox blocks. No credential is involved, so nothing here touches `.state/secrets/.env`.
+
+**Why an MCP server and not the shell.** The Claude Code seatbelt blocks `xcrun`'s cache in `/var/folders`, CoreSimulator's XPC connection, and SwiftPM's nested sandbox, so `xcodebuild`, `swift build`, `swift test` and `simctl` all fail inside it. MCP servers run outside that sandbox. Codex's Seatbelt fails identically ([openai/codex#4987](https://github.com/openai/codex/issues/4987)), which makes "Apple tooling goes through MCP, never the shell" an architectural rule rather than a Claude Code workaround. Same principle as `setup_worktree` and the `github_*` family.
+
+**(1) Preflight.** Probe before writing anything — an unusable pack that configures cleanly and then throws is the failure mode this avoids:
+
+```bash
+[ "$(uname -s)" = "Darwin" ] || echo "NOT_MACOS"
+XCODE_LINE=$(xcodebuild -version 2>/dev/null | head -1)      # e.g. "Xcode 27.0"
+[ -n "$XCODE_LINE" ] || echo "NO_XCODEBUILD"
+XCODE_VERSION="${XCODE_LINE#Xcode }"                          # e.g. "27.0" — what .xcode-version holds
+echo "XCODE_VERSION=$XCODE_VERSION"                             # printed on purpose: step 8 reads it from this output
+xcrun -f mcp-server >/dev/null 2>&1 || echo "NEEDS_XCODE_27"    # the headless server only ships in 27+
+```
+
+(Test the captured string, not the pipeline: `xcodebuild … | head -1 || echo` would test `head`, which exits 0 on empty input, so the probe could never fire. A Command Line Tools-only Mac fails `xcodebuild -version` too, so no separate `xcode-select` probe is needed.)
+
+- `NOT_MACOS` → stop. Say the pack is macOS-only (there is no Apple toolchain on Linux, WSL2 or Windows) and return to Step 1.
+- `NO_XCODEBUILD` → stop. Full Xcode is required (the Command Line Tools alone do not ship the MCP binaries). Point at the Mac App Store or [developer.apple.com/xcode](https://developer.apple.com/xcode/).
+- `NEEDS_XCODE_27` → stop. Report the version found and say the pack needs Xcode 27 or later; there is no degraded mode.
+
+**(2) Register the server** in `$MCP_FILE` (`<HOME>/.mcp.json`, not `.claude/mcp.json`). Merge into any existing `mcpServers` object without clobbering; create `{"mcpServers": {}}` if the file is absent:
+
+```json
+"xcode": {
+  "command": "xcrun",
+  "args": ["mcpbridge"]
+}
+```
+
+`mcpbridge` is the stdio transport; it routes to the headless `mcp-server` once that is enabled in step 6. There is no separate registration for headless.
+
+Then parse-check the result — a silent parser fakes green:
+
+```bash
+bun -e 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log("OK")' "$MCP_FILE"
+```
+
+**(3) Grant the MCP tool permissions** via §E, using the plain `mcp__xcode__<tool>` form (a server registered in `<HOME>/.mcp.json` gets no plugin namespace prefix).
+
+Two entries, not a tool-by-tool list:
+
+```jsonc
+// permissions.allow
+"mcp__xcode__*"
+
+// permissions.ask
+"mcp__xcode__RunCodeSnippet"
+"mcp__xcode__InvokeDebuggerCommand"
+```
+
+**Why a glob is correct here**, against this plugin's usual read-only-by-default instinct:
+
+- **The syntax supports it.** Allow rules accept a tool-name glob after a literal `mcp__<server>__` prefix, with the server segment glob-free. `mcp__xcode__*` matches every tool from the `xcode` server. (An unanchored glob like `"*"` or `"mcp__*"` is skipped with a warning in an allow list, and a `mcp__` rule containing parentheses is skipped entirely, so no parameter-scoped form is available.)
+- **Gating the project-surgery tools would buy nothing and cost something real.** `XcodeWrite`, `XcodeRM`, `XcodeNewTarget`, `UpdateTargetBuildSetting`, `AddEntitlement` and the rest only reach files the agent can already read and write with `Edit`/`Write`, because the code root is in `additionalDirectories` and the sandbox write grant. Prompting on them removes no capability. It does something worse: it makes the *safe* path (a structured tool call that keeps the pbxproj consistent) prompt while the *dangerous* path (hand-editing a several-hundred-KB pbxproj with `Edit`) stays silent, which is the exact inversion `xcode-project.md` tells the agent to avoid. A permission rule that pushes an agent toward the worse tool is worse than no rule.
+- **It does not drift.** Apple ships tools with each Xcode release. An enumerated list silently goes stale: new routine tools start prompting, and the operator has no signal why.
+
+**The two exceptions are the ones that add capability the agent does not otherwise have.** Both execute code the model composed, outside the Bash seatbelt:
+
+- `RunCodeSnippet` runs arbitrary Swift through the toolchain.
+- `InvokeDebuggerCommand` drives LLDB, which can attach to a running process, read and write its memory, and shell out.
+
+Neither appears in the normal build-test-run loop, so the friction is close to zero. An `ask` rule prompts even when a broader allow rule also matches (precedence is deny → ask → allow, and specificity does not reorder it), so the pair holds against the glob.
+
+The bare server form `mcp__xcode` grants exactly the same set and behaves identically against the two `ask` rules. Prefer the glob purely for legibility: it shares a namespace shape with the `ask` entries beside it, so a reader scanning `permissions.allow` sees at a glance that the pack's rules are all about one server.
+
+**(4) Grant the Bash patterns** via §E. Add to `permissions.allow`:
+
+- `Bash(xcodebuild *)`
+- `Bash(xcrun simctl *)`
+- `Bash(xcrun mcp-server status)`
+
+And to `permissions.ask`, so each one waits for the operator:
+
+- `Bash(xcrun simctl delete *)` · `Bash(xcrun simctl erase *)` — destroy simulator state and its installed apps.
+- `Bash(xcodebuild *-exportArchive*)` · `Bash(xcrun altool *)` · `Bash(xcrun notarytool *)` — these are the upload path. **An App Store or TestFlight submission can never happen without the operator's tap**, which is the whole point of the pair: `xcodebuild archive` is routine, everything that leaves the machine is gated.
+
+`ask` rules are evaluated before `allow` rules (specificity does not reorder them), which is what makes the `xcodebuild *` allow safe to pair with the `-exportArchive` ask.
+
+**(5) The sandbox exclusion — an operator step, by necessity.**
+
+`permissions.allow` only silences the confirm prompt; it does not take a command out of the OS sandbox. Without an exclusion, an allowed `xcodebuild` still dies on the seatbelt. The entry that fixes it:
+
+```json
+"sandbox": {
+  "excludedCommands": ["xcrun simctl *", "xcodebuild *"]
+}
+```
+
+`simctl` needs it to reach CoreSimulatorService over XPC and write its log under `~/Library/Logs/CoreSimulator`; `xcodebuild` needs it for the keychain (distribution certificate) and DerivedData. Nothing else leaves the sandbox — this is a per-command exclusion, not a sandbox disable.
+
+**Kevin does not write this line.** An agent widening its own sandbox reads as self-modification, and the auto-mode classifier refuses it (observed 2026-09-18, and correctly). So generate the paste-ready block and hand it over, following the `automode-block.ts` precedent — an operator instruction is a generated artifact, never a description:
+
+1. Read `$PROJECT_SETTINGS`, `$SETTINGS_FILE` and the user-global `~/.claude/settings.json`. If none enables the sandbox, say so and stop here: the exclusion is unnecessary, and no file is written.
+2. `excludedCommands` merges across layers, so union the three files' arrays and compute only the *missing* entries. If both patterns are already present, skip the rest of this step and say so.
+3. Write `<HOME>/.state/updates/xcode-sandbox.md` containing the exact JSON to merge, the file path to merge it into, and one line on what each pattern buys.
+4. Quote that file verbatim in the summary (step 10). Do not paraphrase it.
+
+**(6) Surface the one-time headless setup.** Sudo-gated, so it is the operator's to run. Print verbatim:
+
+```sh
+sudo xcrun mcp-server enable
+sudo xcrun mcp-server allow-folder <CODE_ROOT> --always
+xcrun mcp-server status            # prints the pending agent id on first connect
+sudo xcrun mcp-server approve <id>
+```
+
+Use the resolved `AGENT_CODE_PATH` / `AGENT_GIT_REPOS` root for `<CODE_ROOT>`, and say that `allow-folder` can be repeated for each tree that holds Apple projects. Two notes worth stating once:
+
+- **Apple approves each agent individually.** A home that also runs Codex queues a second id on that harness's first connect, cleared the same way. `xcrun mcp-server status` lists both.
+- Until the chain completes, `/mcp` shows `xcode` failing and calls return "not approved" or a `-32001` timeout. That is the missing step, not a broken pack.
+
+**(7) Seed the coding rules.** Copy the pack's two rules into the home if absent, preservation-aware (the same shape as init's rule seeding):
+
+```bash
+mkdir -p "$HOME_DIR/.claude/rules"
+for name in xcode xcode-project; do
+  src="${CLAUDE_PLUGIN_ROOT}/templates/rules/$name.md"
+  dest="$HOME_DIR/.claude/rules/$name.md"
+  if [ -f "$dest" ]; then echo "KEPT: $dest"; else cp "$src" "$dest" && echo "SEEDED: $dest"; fi
+done
+```
+
+Never overwrite an existing rule — the operator may have edited it. Report kept vs seeded.
+
+`xcode.md` deliberately carries **no `paths:` frontmatter**, so it loads unconditionally every session. That is not an oversight: Claude Code's path-scoped rules "trigger when Claude reads files matching the pattern, not on every tool use", so a rule globbed on `**/*.swift` would never fire on "build the iOS scheme" — the exact moment the toolchain routing has to be in context. `xcode-project.md` is path-scoped, because its content only matters when a pbxproj, xcconfig or `Package.swift` is actually open.
+
+**(8) Offer the repo scaffold.** `AskUserQuestion`:
+
+> **Scaffold an agent manual for an Apple repo?**
+> Drops a fill-in `AGENTS.md` (targets, schemes, versioning, dependency policy, the agent build loop, verification ladder, pitfalls) plus the one-line `.claude/CLAUDE.md` bridge and a `.xcode-version` pin. You fill the placeholders.
+>
+> - Yes — an app repo (`.xcodeproj` / `.xcworkspace`)
+> - Yes — a Swift package (`Package.swift`)
+> - Skip — I'll write the manual myself
+
+On yes, ask for the repo path. If it sits outside the code root init granted, say so before writing anything: the agent can only edit there once the tree is in `permissions.additionalDirectories` and `sandbox.filesystem.allowWrite` (the same pair init writes for the code root), and the headless server needs its own `allow-folder` for it (step 6). Then:
+
+- Copy `${CLAUDE_PLUGIN_ROOT}/templates/repo/AGENTS-apple-app.md` (or `AGENTS-apple-package.md`) to `<repo>/AGENTS.md`. **If `<repo>/AGENTS.md` already exists, never overwrite it** — write the scaffold to `<repo>/AGENTS.apple-scaffold.md` instead and tell the operator to merge the sections they want.
+- Write `<repo>/.claude/CLAUDE.md` containing exactly `@../AGENTS.md`, unless it exists. If the repo already has a root `CLAUDE.md`, skip the bridge and say so: Claude Code would load both, and which file carries the repo's instructions is the operator's call.
+- Write `<repo>/.xcode-version` containing the `XCODE_VERSION` value the preflight printed (the bare number, `27.0`, not the `Xcode 27.0` line), unless it exists. Shell state does not survive between Bash calls, so take it from that output rather than re-expanding `$XCODE_VERSION`.
+- Say plainly that the scaffold is placeholders: an unfilled manual is worse than no manual, and the agent will read it as fact.
+
+**(9) Codex, when the home runs it.** Skip entirely if `<HOME>/.codex/hooks.json` is absent: a home that never opted into Codex is not wired here. It loses nothing by the skip, because the generator reads the pack's registration from `$MCP_FILE` on every run, so a later Codex wiring (init Step 7c, or `$upgrade` from a Codex session) carries `xcode` across on its own.
+
+- Run the `codex_setup` MCP tool. Nothing is hand-merged: the generator at `skills/init/scripts/codex-setup.ts` mirrors the `xcode` entry of `$MCP_FILE` into an `[mcp_servers.xcode]` table it owns (regenerated each run, the operator's own keys inside it kept), turns the ask patterns into `prefix_rule` entries in `.codex/rules/kevin.rules`, and derives `[permissions.<agent>.workspace_roots]` from Claude's `permissions.additionalDirectories`. A hand edit to any of those is overwritten on the next run, so do not write them. The report's `profile.servers` lists the pack servers mirrored; expect `["xcode"]`.
+
+  **Four of the five carry over, not all five.** The generator turns `Bash(<words> *)` into a prefix rule by stripping the trailing ` *` and then dropping anything that still contains a glob character (`askPrefixes` in `skills/init/scripts/codex-setup.ts`). So `xcrun simctl delete`, `xcrun simctl erase`, `xcrun altool` and `xcrun notarytool` all become rules, but **`Bash(xcodebuild *-exportArchive*)` does not**: its wildcard is mid-pattern, and a Codex prefix rule matches leading argv words, which a flag in an arbitrary position is not. State this plainly in the summary rather than implying parity. In practice the gap is moot today: Codex's Seatbelt blocks `xcodebuild` outright ([openai/codex#4987](https://github.com/openai/codex/issues/4987)) and no per-command exclusion is wired on that host, so an export cannot run from Codex at all, and `altool`/`notarytool` are gated regardless. If Codex ever gains an exclusion, the export rule belongs in a *separate* `.rules` file in that directory (Codex loads every one), since the generated file is overwritten on each run.
+- Note that Codex's non-interactive `codex exec` auto-cancels MCP calls, so headless Codex builds are not there yet; interactive `codex` sessions are fine.
+
+**(10) Summary:**
+
+```
+✅ Xcode pack activated (macOS, Xcode <version>, headless).
+
+MCP server registered:     xcode → xcrun mcpbridge  (in <HOME>/.mcp.json)
+Tool permissions granted:  mcp__xcode__*  (the whole server)
+Gated (ask):               RunCodeSnippet, InvokeDebuggerCommand  ← arbitrary code, outside the sandbox
+Bash allowed:              xcodebuild *, xcrun simctl *, xcrun mcp-server status
+Bash gated (ask):          simctl delete/erase, -exportArchive, altool, notarytool  ← uploads need your tap
+Rules seeded:              .claude/rules/xcode.md (always on), xcode-project.md (path-scoped)
+Repo scaffold:             <path written, or "skipped">
+Codex:                     <codex_setup re-run: [mcp_servers.xcode] mirrored from .mcp.json, 4 of 5 ask
+                           rules carry over (-exportArchive has no prefix-rule form), or "not wired here;
+                           picked up when Codex is">
+
+⚠️ Two steps are yours — I can't do either:
+
+1. Sandbox exclusion (I'm not allowed to widen my own sandbox). Merge into
+   <HOME>/.claude/settings.json — the exact block is in <HOME>/.state/updates/xcode-sandbox.md:
+
+   "sandbox": { "excludedCommands": ["xcrun simctl *", "xcodebuild *"] }
+
+2. Headless enablement (sudo):
+   sudo xcrun mcp-server enable
+   sudo xcrun mcp-server allow-folder <CODE_ROOT> --always
+   xcrun mcp-server status          # note the pending agent id
+   sudo xcrun mcp-server approve <id>
+
+Then relaunch Claude Code and check /mcp — `xcode` should be connected.
 ```
 
 ---
@@ -392,7 +585,7 @@ For third-party **remote** MCP servers (an `https://…` endpoint authenticated 
   "command": "sh",
   "args": [
     "-c",
-    "set -a; d=\"$KEVIN_HOME\"; [ -z \"$d\" ] && d=\"$AGENT_HOME\"; [ -z \"$d\" ] && d=\"<HOME_DIR>\"; f=\"$d/.kevin/secrets/.env\"; [ -f \"$f\" ] && . \"$f\"; set +a; [ -z \"$<TOKEN_KEY>\" ] && { echo \"<server-name>: <TOKEN_KEY> empty (secrets not loaded from $f) — refusing to start so mcp-remote can't open browser OAuth\" >&2; exit 1; }; exec npx -y mcp-remote@0.1.37 <REMOTE_URL> --header \"Authorization: Bearer $<TOKEN_KEY>\""
+    "set -a; d=\"$KEVIN_HOME\"; [ -z \"$d\" ] && d=\"$AGENT_HOME\"; [ -z \"$d\" ] && d=\"<HOME_DIR>\"; f=\"$d/.state/secrets/.env\"; [ -f \"$f\" ] && . \"$f\"; set +a; [ -z \"$<TOKEN_KEY>\" ] && { echo \"<server-name>: <TOKEN_KEY> empty (secrets not loaded from $f) — refusing to start so mcp-remote can't open browser OAuth\" >&2; exit 1; }; exec npx -y mcp-remote@0.1.37 <REMOTE_URL> --header \"Authorization: Bearer $<TOKEN_KEY>\""
   ]
 }
 ```
@@ -405,7 +598,7 @@ For third-party **remote** MCP servers (an `https://…` endpoint authenticated 
   "args": [
     "-NoProfile",
     "-Command",
-    "$d = $env:KEVIN_HOME; if (-not $d) { $d = $env:AGENT_HOME }; if (-not $d) { $d = '<HOME_DIR>' }; $f = Join-Path $d '.kevin/secrets/.env'; if (Test-Path $f) { Get-Content $f | ForEach-Object { if ($_ -match '^([A-Za-z_][A-Za-z0-9_]*)=(.*)$') { Set-Item ('Env:' + $Matches[1]) $Matches[2] } } }; if (-not $env:<TOKEN_KEY>) { [Console]::Error.WriteLine('<server-name>: <TOKEN_KEY> empty (secrets not loaded from ' + $f + ') - refusing to start so mcp-remote cannot open browser OAuth'); exit 1 }; npx -y mcp-remote@0.1.37 <REMOTE_URL> --header ('Authorization: Bearer ' + $env:<TOKEN_KEY>)"
+    "$d = $env:KEVIN_HOME; if (-not $d) { $d = $env:AGENT_HOME }; if (-not $d) { $d = '<HOME_DIR>' }; $f = Join-Path $d '.state/secrets/.env'; if (Test-Path $f) { Get-Content $f | ForEach-Object { if ($_ -match '^([A-Za-z_][A-Za-z0-9_]*)=(.*)$') { Set-Item ('Env:' + $Matches[1]) $Matches[2] } } }; if (-not $env:<TOKEN_KEY>) { [Console]::Error.WriteLine('<server-name>: <TOKEN_KEY> empty (secrets not loaded from ' + $f + ') - refusing to start so mcp-remote cannot open browser OAuth'); exit 1 }; npx -y mcp-remote@0.1.37 <REMOTE_URL> --header ('Authorization: Bearer ' + $env:<TOKEN_KEY>)"
   ]
 }
 ```
@@ -503,38 +696,46 @@ Print per library: install status + symlink path + upstream LICENSE first-line. 
 
 > **Which pack's configuration to remove?**
 > - SEO (clears API keys + permissions; skill files stay loaded but tool calls will error)
-> - Browser (removes the Perplexity API key from `.kevin/secrets/.env`; the MCP server stays plugin-bundled but goes inert without the key. Playwright tools stay since they're built-in)
+> - Browser (removes the Perplexity API key from `.state/secrets/.env`; the MCP server stays plugin-bundled; briefings fall back to the built-in web search. Playwright tools stay since they're built-in)
 > - Database (revokes the db tool permissions; optionally removes the `AGENT_DB_*` connection keys)
 > - GitHub (revokes the `github_*` tool permissions; optionally removes `GITHUB_TOKEN`)
+> - Xcode (unregisters the `xcode` MCP server, revokes its tool + Bash permissions; optionally removes the seeded rules)
 
 ### C.2 Deconfigure actions
 
 **SEO deconfigure:**
 - Revoke SEO-gated MCP tool grants from `$PROJECT_SETTINGS` → `permissions.allow` (§E remove helper): `serpapi_search`, `open_page_rank`, `gsc_inspect`, `gsc_query`, `gsc_sites`, `page_speed_audit`, `page_speed_psi`, `google_auth`. These were added by the SEO activation walk; the always-on core (`ping`, `compile_*`, `task_*`, `links_rewrite`, `memory_prune`) stays.
 - Revoke any `Bash(curl https://<host>/*)` or `Bash(curl * https://<host>/*)` entries — those were the host-scoped curl grants written when SEO was activated. To know which host, read `GSC_SITE_URL` from `$SETTINGS_FILE` before deciding (next step) and normalise the same way the configure flow did. If `GSC_SITE_URL` is already empty, fall back to scanning `permissions.allow` for any `Bash(curl *)` entry and ask the user before removing.
-- `AskUserQuestion`: "Also remove `SERPAPI_KEY`, `OPENPAGERANK_API_KEY` (from `.kevin/secrets/.env`) and `GSC_SITE_URL` (from `settings.local.json`)?" (Yes/No)
-- If yes: tell the user to delete the `SERPAPI_KEY` + `OPENPAGERANK_API_KEY` lines from `.kevin/secrets/.env` in their editor (§D.1 — Claude can't edit the gated file), and delete `GSC_SITE_URL` from `$SETTINGS_FILE` `env` directly (§D.2 remove, Claude-writable).
+- `AskUserQuestion`: "Also remove `SERPAPI_KEY`, `OPENPAGERANK_API_KEY` (from `.state/secrets/.env`) and `GSC_SITE_URL` (from `settings.local.json`)?" (Yes/No)
+- If yes: tell the user to delete the `SERPAPI_KEY` + `OPENPAGERANK_API_KEY` lines from `.state/secrets/.env` in their editor (§D.1 — Claude can't edit the gated file), and delete `GSC_SITE_URL` from `$SETTINGS_FILE` `env` directly (§D.2 remove, Claude-writable).
 
 **Browser deconfigure:**
 - Revoke Browser-gated MCP tool grants from `permissions.allow` (§E remove helper): `web_search`, `browser_screenshot`, `browser_pdf`, `browser_markdown`, `browser_record`, `browser_flows`. Always-on core stays.
-- `AskUserQuestion`: "Remove `PERPLEXITY_API_KEY` from `.kevin/secrets/.env`?" (Yes/No). If yes, tell the user to delete that line in their editor (§D.1 — Claude can't edit the gated file).
+- `AskUserQuestion`: "Remove `PERPLEXITY_API_KEY` from `.state/secrets/.env`?" (Yes/No). If yes, tell the user to delete that line in their editor (§D.1 — Claude can't edit the gated file).
 - Do **not** touch `$MCP_FILE` — `web_search` lives inside the `kevin` MCP server, not a project-registered server.
 - Remind user: playwright + chromium stay installed (part of plugin base deps); only the permission grants get removed.
 
 **Database deconfigure:**
 - Revoke the db tool grants from `permissions.allow` (§E remove helper): `database_list`, `database_query`, `database_schema`, `database_fork`. Always-on core stays.
-- `AskUserQuestion`: "Also remove your `AGENT_DB_*` connection lines from `.kevin/secrets/.env`?" (Yes / No). Claude can't read the gated file, so it can't list them — if yes, tell the user to delete any `AGENT_DB_*` lines they no longer want from `.kevin/secrets/.env` in their editor (warn that removing one discards a connection string). If no, leave them (harmless once the perms are revoked).
+- `AskUserQuestion`: "Also remove your `AGENT_DB_*` connection lines from `.state/secrets/.env`?" (Yes / No). Claude can't read the gated file, so it can't list them — if yes, tell the user to delete any `AGENT_DB_*` lines they no longer want from `.state/secrets/.env` in their editor (warn that removing one discards a connection string). If no, leave them (harmless once the perms are revoked).
 
 **GitHub deconfigure:**
 - Revoke the GitHub tool grants from `permissions.allow` (§E remove helper): `github_pr_list`, `github_pr_view`, `github_pr_comments`, `github_pr_diff`, `github_pr_checks`, `github_run_list`, `github_run_view`, `github_run_log`, `github_issue_list`, `github_issue_view`, `github_fast_forward`. Always-on core stays.
 - Note: this also disables `sync` step 0, so the code checkouts stop being fast-forwarded (the rest of the sync chain is unaffected).
-- `AskUserQuestion`: "Also remove `GITHUB_TOKEN` from `.kevin/secrets/.env`?" (Yes/No). If yes, tell the user to delete that line in their editor (§D.1 — Claude can't edit the gated file). If no, leave it (harmless once the perms are revoked).
+- `AskUserQuestion`: "Also remove `GITHUB_TOKEN` from `.state/secrets/.env`?" (Yes/No). If yes, tell the user to delete that line in their editor (§D.1 — Claude can't edit the gated file). If no, leave it (harmless once the perms are revoked).
+
+**Xcode deconfigure:**
+- Remove the `xcode` entry from `$MCP_FILE` `mcpServers` (leave every other server alone), then parse-check the result. If `<HOME>/.codex/hooks.json` exists, run the `codex_setup` MCP tool afterwards: it regenerates `[mcp_servers.xcode]` from `$MCP_FILE`, so with the entry gone the table goes with it. Never hand-edit that table.
+- Revoke `mcp__xcode__*` from `permissions.allow` (§E remove helper), plus `Bash(xcodebuild *)`, `Bash(xcrun simctl *)` and `Bash(xcrun mcp-server status)`.
+- **Leave every `permissions.ask` entry in place** — the two `mcp__xcode__` ones and the five Bash ones. They gate arbitrary code execution, simulator destruction and the upload path; keeping them costs nothing once the server is gone, and removing them is the one change here that *widens* what can happen silently. Say so rather than asking.
+- `AskUserQuestion`: "Also delete the seeded rules `.claude/rules/xcode.md` and `xcode-project.md`?" (Yes/No). Default to keeping them — they're instruction-only and harmless without the server, and the operator may have edited them.
+- Tell the operator the two steps they own are also theirs to undo, and that neither is done for them: remove `"xcrun simctl *"` and `"xcodebuild *"` from `sandbox.excludedCommands` in `.claude/settings.json`, and, to revoke this harness's access to the headless server, `sudo xcrun mcp-server deny <id>` with the agent id that `xcrun mcp-server status` lists (Claude Code and Codex are separate ids). `sudo xcrun mcp-server disable` is the wider switch: it turns headless mode off for every agent on the box, not just this home.
 
 Print summary of what was removed.
 
 ---
 
-## Section D — Helper: write keys (secrets → `.kevin/secrets/.env`, private config → `settings.local.json`)
+## Section D — Helper: write keys (secrets → `.state/secrets/.env`, private config → `settings.local.json`)
 
 **Route by sensitivity.** Credentials (API keys, DB connection strings) go to the deny-gated
 dotenv `$SECRETS_ENV` (the secret store); private config (`GSC_SITE_URL`, codebase paths,
@@ -544,7 +745,7 @@ tunables) goes to the `env` block of `$SETTINGS_FILE`. Each store has an **ensur
 ### D.1 — Secrets → `$SECRETS_ENV` (dotenv) — for every API key + `AGENT_DB_*`
 
 `$SECRETS_ENV` is **deny-gated**: once `/init`'s rules are active, both the Read tool and Bash
-`cat`/`grep` on `.kevin/secrets/**` are blocked — Claude cannot read it, by design. So this walk
+`cat`/`grep` on `.state/secrets/**` are blocked — Claude cannot read it, by design. So this walk
 does **not** read or rewrite the file. It only ensures the store **exists** (a write-only op) and
 then tells the **user** which lines to add or remove in their editor. This extends the standing
 "secret *values* are user-filled via editor, never in chat" rule to the key lines themselves.
@@ -552,14 +753,14 @@ then tells the **user** which lines to add or remove in their editor. This exten
 **Ensure the store exists** (idempotent, write-only — never reads content):
 
 ```bash
-mkdir -p "$HOME_DIR/.kevin/secrets" && chmod 700 "$HOME_DIR/.kevin/secrets"
-touch "$HOME_DIR/.kevin/secrets/.env" && chmod 600 "$HOME_DIR/.kevin/secrets/.env"
+mkdir -p "$HOME_DIR/.state/secrets" && chmod 700 "$HOME_DIR/.state/secrets"
+touch "$HOME_DIR/.state/secrets/.env" && chmod 600 "$HOME_DIR/.state/secrets/.env"
 ```
 
 `touch` creates an empty file if absent and leaves an existing one's contents untouched — no
 clobber, no read. (`chmod` is a no-op on Windows — `TODO(windows)`.)
 
-**Tell the user what to add** — surface the exact `KEY=value` lines for `.kevin/secrets/.env`, e.g.:
+**Tell the user what to add** — surface the exact `KEY=value` lines for `.state/secrets/.env`, e.g.:
 
 ```
 SERPAPI_KEY=<your key>
@@ -570,7 +771,7 @@ AGENT_DB_MAIN=<postgres connection string>
 Never paste the values in chat. Kevin's config loader reads the file at boot and surfaces the keys
 into `process.env`; ad-hoc Bash that Claude spawns never loads it — that's the point.
 
-**Deactivation** — tell the user to delete the matching `KEY=` line(s) from `.kevin/secrets/.env`
+**Deactivation** — tell the user to delete the matching `KEY=` line(s) from `.state/secrets/.env`
 in their editor. Claude can't edit (or even read) the gated file, so this is always a user step.
 
 ### D.2 — Private config → `$SETTINGS_FILE` `env` (JSON) — `GSC_SITE_URL` + tunables only
@@ -591,7 +792,7 @@ When a pack/skill is configured, write its tools into `$PROJECT_SETTINGS` → `p
 
 **Grant** (add entries — dedup, preserve existing):
 
-1. Read `$PROJECT_SETTINGS`. If it doesn't exist, start with `{}`. If it exists from `/agent-kevin:init`, it'll already have `extraKnownMarketplaces` and `enabledPlugins` — preserve them.
+1. Read `$PROJECT_SETTINGS`. If it doesn't exist, start with `{}`. Preserve every key it already has.
 2. Ensure `permissions` is an object and `permissions.allow` is an array — initialize if missing.
 3. For each entry in the input list: if it's **not already** in `permissions.allow`, push it. Don't add duplicates.
 4. Sort `permissions.allow` alphabetically (deterministic diffs).
@@ -602,8 +803,6 @@ Example final shape — `/init` always-on baseline + both SEO and Browser activa
 ```json
 {
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
-  "extraKnownMarketplaces": { "agentlayer": { "source": { "source": "directory", "path": "/path/to/plugin" } } },
-  "enabledPlugins": { "agent-kevin@agentlayer": true },
   "permissions": {
     "allow": [
       "Bash(cat *)",
@@ -663,8 +862,8 @@ Example final shape — `/init` always-on baseline + both SEO and Browser activa
 ```
 
 **Prefix rule** (use this whenever you need to know how a tool surfaces to permissions.allow):
-- Plugin-bundled MCP tools (from the plugin's own `.mcp.json` → any `mcpServers.<name>`): `mcp__plugin_agent-kevin_<server>__<tool>`. The plugin bundles a single server: `kevin` (its tools include `web_search`, which wraps the Perplexity Search API, and the read-only `github_*` PR/Actions tools).
-- Standalone MCP servers registered in `<HOME>/.mcp.json` (none required by Kevin's first-party packs, but users can add their own): `mcp__<server>__<tool>`
+- Plugin-bundled MCP tools (from the plugin manifest's `mcpServers.<name>`): `mcp__plugin_agent-kevin_<server>__<tool>`. The plugin bundles a single server: `kevin` (its tools include `web_search`, which wraps the Perplexity Search API, and the read-only `github_*` PR/Actions tools).
+- Standalone MCP servers registered in `<HOME>/.mcp.json` (the Xcode pack's `xcode` server, plus any the user adds): `mcp__<server>__<tool>`
 
 **Revoke** (remove entries — deconfigure path):
 
@@ -680,6 +879,7 @@ Example final shape — `/init` always-on baseline + both SEO and Browser activa
 ## Notes
 
 - **Pack skills are plugin-bundled.** They live in `<plugin>/skills/` and load whenever the plugin is enabled. This skill never copies them — copying would mean stale forks that don't get plugin updates. Section C ("Deconfigure") removes the configuration (keys, MCP, permissions) but cannot remove the skill markdown files themselves — those go with the plugin.
+- **The Xcode pack ships no skills at all.** It is an integration pack: an MCP registration, a permission posture, a sandbox note the operator applies, two coding rules, and two repo scaffolds. Deep Apple guidance (concurrency, Swift Testing, WidgetKit, App Intents, SwiftData, SwiftUI performance) lives in separately-authored MIT skills that install per repo via Section F, not in this plugin — bundling them would bloat skill routing for every home, and a third-party skill is prompt content that deserves a read-before-install decision each time.
 - **Idempotent.** Re-running configure for the same pack: ask whether to update keys/permissions or skip. Re-running with new env values overwrites previous.
 - **No secrets in stdout/stderr.** When asking for an API key, don't echo it back in confirmation messages — just say "Key saved." Logs that pass through stderr should never carry the key value.
 - **Project-scoped keys.** `settings.local.json` is gitignored by Claude Code's defaults. If the user has their `$HOME_DIR` in a git repo, double-check `.gitignore` includes `.claude/settings.local.json`.

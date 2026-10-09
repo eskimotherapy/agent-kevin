@@ -1,7 +1,7 @@
 /**
  * Reports helper.
  *
- * Reporting skills (briefings, goals, self-review, flywheel) write their
+ * Reporting skills (briefings, goals, plan-spec, self-review, flywheel) write their
  * artefacts via `writeReport`. The helper does three things in one shot:
  *
  *   1. Render frontmatter + body to `reports/<category>/YYYY-MM-DD-HHMM-<slug><ext>`
@@ -14,16 +14,23 @@
  * A per-process promise queue serialises concurrent calls so two skills writing
  * at the same time can't clobber the index.
  */
-import { FILES, FOLDERS } from '@/config';
+import { FILES, FOLDERS, PLUGIN_NAME } from '@/config';
 import { nowISO, nowTimeCompact, todayDate } from '@/shared/date';
 import { writeFileAtomic } from '@/shared/utils';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
 import { relative, resolve } from 'node:path';
 
-export type ReportCategory = 'briefings' | 'plans' | 'radar' | 'api';
+export type ReportCategory = 'briefings' | 'plans' | 'radar' | 'api' | 'reviews';
 
 export type ReportStatus = 'clean' | 'findings' | 'critical' | 'draft';
+
+/**
+ * A frontmatter value Obsidian's Properties can show: a scalar or a flat list of scalars. Structured
+ * data belongs in the body, since a nested value renders as raw JSON there.
+ */
+export type FrontmatterScalar = string | number | boolean | null;
+export type FrontmatterValue = FrontmatterScalar | Array<Exclude<FrontmatterScalar, null>>;
 
 export interface WriteReportInput {
   category: ReportCategory;
@@ -35,7 +42,7 @@ export interface WriteReportInput {
   status?: ReportStatus;
   tags?: string[];
   /** Skill-specific frontmatter keys appended after the standard ones. */
-  extra?: Record<string, unknown>;
+  extra?: Record<string, FrontmatterValue>;
   /** Defaults to `.md`. Use `.plan-spec.md` for spec-shaped outputs. */
   ext?: '.md' | '.plan-spec.md';
 }
@@ -55,7 +62,7 @@ const STATUS_ICON: Record<ReportStatus, string> = {
 
 const INDEX_PREAMBLE = `# Reports
 
-> Auto-maintained by the agent-kevin \`writeReport\` helper. Newest first within each day.
+> Auto-maintained by the ${PLUGIN_NAME} \`writeReport\` helper. Newest first within each day.
 `;
 
 let queue: Promise<unknown> = Promise.resolve();
@@ -150,14 +157,11 @@ function yamlScalar(value: string): string {
   return value;
 }
 
-function yamlValue(value: unknown): string {
-  if (value === null || value === undefined) return 'null';
+function yamlValue(value: FrontmatterValue): string {
+  if (value === null) return 'null';
   if (typeof value === 'string') return yamlScalar(value);
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  if (Array.isArray(value)) {
-    return `[${value.map(yamlValue).join(', ')}]`;
-  }
-  return JSON.stringify(value);
+  return `[${value.map(yamlValue).join(', ')}]`;
 }
 
 interface IndexEntry {

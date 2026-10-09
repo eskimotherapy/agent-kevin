@@ -1,10 +1,22 @@
 ---
 name: setup-worktree
-description: Create a git worktree for parallel agent work and bootstrap it so it's ready to code — copies the gitignored local files (`.env*`, `.claude/settings.local.json`, `.cursor`, `.cmux`) from the main checkout, installs dependencies, and builds the packages. Use whenever the user asks to spin up a worktree, work on a branch in parallel, set up an isolated checkout for another agent, or "make a worktree for <feature>". First pins down WHICH repo the worktree is for (the user's words, the `${KEVIN_CODE_PATH:-$AGENT_CODE_PATH}` default when they assume you know, or by asking when neither resolves), then creates the worktree as a sibling of that repo, never nested inside it, and offers to add it to a sibling `*.code-workspace` if one exists. Also covers the audit: when the user asks "which worktrees do I have", "which of these are merged/stale", or "what worktrees can I delete", run the read-only `list_worktrees` triage and report the verdicts.
+description: >
+  Create a git worktree for parallel agent work and bootstrap it so it's ready to code — copies the
+  gitignored local files (`.env*`, `.claude/settings.local.json`, `.cursor`, `.cmux`) from the main
+  checkout, installs dependencies, and builds the packages. Use whenever the user asks to spin up a
+  worktree, work on a branch in parallel, set up an isolated checkout for another agent, or "make a
+  worktree for <feature>". First pins down WHICH repo the worktree is for (the user's words, the
+  `${KEVIN_CODE_PATH:-$AGENT_CODE_PATH}` default when they assume you know, or by asking when
+  neither resolves), then creates the worktree as a sibling of that repo, never nested inside it,
+  and offers to add it to a sibling `*.code-workspace` if one exists. Also covers the audit: when
+  the user asks "which worktrees do I have", "which of these are merged/stale", or "what worktrees
+  can I delete", run the read-only `list_worktrees` triage and report the verdicts.
 allowed-tools: mcp__plugin_agent-kevin_kevin__setup_worktree, mcp__plugin_agent-kevin_kevin__list_worktrees, mcp__plugin_agent-kevin_kevin__remove_worktree, mcp__plugin_agent-kevin_kevin__database_fork, mcp__plugin_agent-kevin_kevin__database_list, mcp__plugin_agent-kevin_kevin__database_query, mcp__plugin_agent-kevin_kevin__github_pr_list, Bash, Read, Edit
 ---
 
 # setup-worktree — parallel checkout, ready to code
+
+> **Plugin root.** Claude Code fills in `CLAUDE_PLUGIN_ROOT`; Codex leaves it unset. Under Codex, read every `CLAUDE_PLUGIN_ROOT` path in this skill and its playbooks as this skill's base directory two levels up (the `<skill>` block's `<path>`).
 
 Stand up a [git worktree](https://git-scm.com/docs/git-worktree) so a second agent can work a
 branch in parallel without touching the main checkout's files. Pin the repo, then hand the create
@@ -45,7 +57,7 @@ Call `mcp__plugin_agent-kevin_kevin__setup_worktree` with:
 - `branch` — a short, descriptive branch name from what the user is doing; ask only if genuinely
   ambiguous. **Do not add a type prefix** (`feat/`, `chore/`, `test/`); the operator's name is the
   branch folder. The name is always namespaced under the operator (e.g. `my-thing` →
-  `basem/my-thing`, derived from git identity); a name already under that namespace is kept as-is.
+  `alex/my-thing`, derived from git identity); a name already under that namespace is kept as-is.
   An existing branch is checked out as-is.
 - `baseBranch` (optional) — explicit branch/ref to start the new branch from. Defaults to the first
   of `dev` → `develop` → `main` → `master` that exists locally, falling back to the main checkout's
@@ -116,10 +128,23 @@ shared `<repo>-` prefix from paths — the suffix is the name the operator knows
 inline: a merged-but-dirty tree (only the dirty files block deletion), a detached HEAD, the oldest
 unpushed work.
 
+**A verdict is advice, not permission: check who is still in each worktree.** Before building the
+offer, and before any drop the operator asks for by name, list the last day's sessions across every
+project, because a session launched from the agent home still works inside a worktree:
+
+```bash
+bun "${CLAUDE_PLUGIN_ROOT}/skills/focus/scripts/list_sessions.ts" --hours 24 --scope all
+```
+
+A worktree is **in use** when a session's `cwd` is its path or anything under it (`acme-billing`
+must not claim `acme-billing-v2`), whatever its verdict says. Leave it out of the teardown offer and
+name the session (its title and how long ago it was active). For a drop the operator named, say
+which session is in it and get an explicit yes before continuing.
+
 **Close by offering the teardown.** End the audit with a question (AskUserQuestion where
 available) offering a **full tear down** of the confirmed-deletable worktrees only — the 🟢 group,
 named explicitly, one option per worktree (multi-select) plus a "keep everything" option. Never
-include dirty, unpushed, in-review, or judgment-call entries (e.g. a base-branch checkout) in the
+include in-use, dirty, unpushed, in-review, or judgment-call entries (e.g. a base-branch checkout) in the
 offer. A selection there is the explicit yes the drop flow below requires — proceed into it for
 the chosen worktrees (full teardown: workspace entry + worktree + branch + DB fork), where the
 harness's own `remove_worktree` permission prompt remains the second gate.
@@ -147,7 +172,7 @@ safety net on a destructive op.
 
 Flow:
 
-1. **Confirm first.** State what you're about to remove — the `worktreePath` and its `branch` — and
+1. **Confirm first.** Run the in-use check above for this path, then state what you're about to remove — the `worktreePath` and its `branch` — and
    ask the operator to confirm. If they didn't mention the branch, ask in the same breath whether to
    delete it too or keep it. Only proceed on an explicit yes.
 2. **Dry-run pre-check.** Call `mcp__plugin_agent-kevin_kevin__remove_worktree` with `dryRun: true`
@@ -219,16 +244,16 @@ the unpushed gate already routed through `force` (which force-deletes), so there
 
 Close with one tidy summary distilled from the result — never paste the raw JSON or the full `steps`
 dump. A status header, then one aligned line per action that actually ran (skip lines for things that
-didn't apply rather than printing "n/a"). Terminal-native: ASCII + a light 🍌, no wall of tables.
+didn't apply rather than printing "n/a"). Terminal-native: ASCII + the agent's emoji (the `Emoji` line of `IDENTITY.md`), no wall of tables.
 
 ```
-🍌 Worktree removed — acme-mono-darkmode
+<agent emoji> Worktree removed — acme-mono-darkmode
 
    remove     git worktree remove ✓
    clean      pnpm run clean ✓
    workspace  unwired from acme.code-workspace
    db fork    shared DB — nothing to drop
-   branch     basem/darkmode — deleted · PR #123 merged
+   branch     alex/darkmode — deleted · PR #123 merged
 ```
 
 Always show the `branch` line as `kept` or `deleted` so its fate is explicit, appending the PR state
@@ -271,17 +296,17 @@ fork isn't orphaned. Remote connections are refused; `database_fork` only acts o
 
 **Resolving the source connection (the generic seam):** the tool needs a `KEVIN_DB_<NAME>`
 connection pointing at the repo's local Postgres server (e.g.
-`KEVIN_DB_ACME=postgresql://postgres:@localhost:5432/acme` in **`.kevin/secrets/.env`** — since
+`KEVIN_DB_ACME=postgresql://postgres:@localhost:5432/acme` in **`.state/secrets/.env`** — since
 v0.3.0 credential env vars live there, not in `.claude/settings.local.json`). It defaults to the
 first configured connection; when a repo has several, pick the right one in this order:
 
-1. A declaration in the **repo's root `CLAUDE.md`** — a line of the form
+1. A declaration in the **repo's `AGENTS.md`** (or its `CLAUDE.md`, root or `.claude/`) — a line of the form
    `Worktree DB connection: <kevin-db-name>` (e.g. `acme`).
-2. If the repo doesn't declare one and **`${KEVIN_CODE_PATH:-$AGENT_CODE_PATH}` is set**, check that repo's `CLAUDE.md`
+2. If the repo doesn't declare one and **`${KEVIN_CODE_PATH:-$AGENT_CODE_PATH}` is set**, check that repo's `AGENTS.md` / `CLAUDE.md`
    for the same line.
 3. Otherwise run `database_list` and, if exactly one connection matches the repo's local server, use it;
    if it's ambiguous or none is configured, **ask the operator** (and have them add the
-   `KEVIN_DB_<NAME>` env var to `.kevin/secrets/.env`) — don't guess.
+   `KEVIN_DB_<NAME>` env var to `.state/secrets/.env`) — don't guess.
 
 ## Notes
 

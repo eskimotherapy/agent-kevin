@@ -1,9 +1,9 @@
-import { FILES, PLUGIN_NAME } from '@/config';
+import { AGENT_SLUG, FILES } from '@/config';
 import { readFileSync } from 'node:fs';
 
 /**
  * The agent's display name — what it calls itself, as opposed to the plugin's
- * namespace (`agent-kevin`, `KEVIN_*`, `.kevin/`), which never changes.
+ * namespace (`agent-kevin`, `KEVIN_*`), which never changes.
  *
  * Single source: `IDENTITY.md`'s `- **Name:**` field, which is what
  * `/agent-kevin:init` writes and `/agent-kevin:rename-agent` edits. Falls back
@@ -24,5 +24,5 @@ export const agentDisplayName = (): string => {
   } catch {
     // no IDENTITY.md — pre-init home
   }
-  return PLUGIN_NAME.replace(/^agent-/, '').replace(/^./, (first) => first.toUpperCase());
+  return AGENT_SLUG.replace(/^./, (first) => first.toUpperCase());
 };

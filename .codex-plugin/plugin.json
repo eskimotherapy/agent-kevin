@@ -1,0 +1,41 @@
+{
+  "name": "agent-kevin",
+  "version": "0.7.1",
+  "description": "Portable, file-based personal AI assistant. Compiles raw sessions into a queryable wiki, manages tasks across project lifecycles, drives SEO/web tools (GSC, PageSpeed, SerpAPI, headless browser, web search), and ships 20+ skills covering onboarding, daily/weekly/monthly cadences, audits, and content workflows. All data stays as local markdown + YAML.",
+  "author": {
+    "name": "AgentLayer",
+    "url": "https://agentlayer.one"
+  },
+  "homepage": "https://agentlayer.one",
+  "repository": "https://github.com/AgentLayer1/agent-kevin",
+  "license": "Apache-2.0",
+  "keywords": [
+    "personal-ai",
+    "knowledge-base",
+    "task-management",
+    "agentic",
+    "seo",
+    "content",
+    "playwright",
+    "google-search-console"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Kevin",
+    "shortDescription": "Portable, file-based personal AI assistant",
+    "longDescription": "Kevin keeps a local markdown brain: identity files, a compiled wiki, active memory, and a task system. Every session is captured and compiled back into that brain, so the next session, in Codex or Claude Code, picks up where the last one left off.",
+    "developerName": "AgentLayer",
+    "category": "Productivity",
+    "capabilities": [
+      "Interactive",
+      "Read",
+      "Write"
+    ],
+    "websiteURL": "https://agentlayer.one",
+    "defaultPrompt": [
+      "Who are you and what's on my task list?",
+      "$briefing pulse",
+      "$focus"
+    ]
+  }
+}

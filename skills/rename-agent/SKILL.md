@@ -1,8 +1,10 @@
 ---
 name: rename-agent
-description: Rename this agent's display name across an existing HOME — IDENTITY.md fields, avatar, and every prose mention in SOUL/CLAUDE/USER, knowledge, and projects — without forking the plugin or touching the `/agent-kevin:` namespace. Also the repair path when a half-finished rename left mixed names behind. Only runs when explicitly invoked via /rename-agent, and is deliberately left ungranted so it asks for permission every time.
+description: Rename this agent's display name across an existing HOME — IDENTITY.md fields, avatar, and every prose mention in SOUL/AGENTS/USER, the .claude/CLAUDE.md bridge, knowledge, and projects — without forking the plugin or touching the `/agent-kevin:` namespace. Also the repair path when a half-finished rename left mixed names behind. Only runs when explicitly invoked via /rename-agent, and is deliberately left ungranted so it asks for permission every time.
 disable-model-invocation: true
 ---
+
+> Operator-invoked only. Run this when the operator named this skill, or when a skill the operator invoked calls for it as a documented step; otherwise stop and ask before doing anything. Claude Code enforces this through the frontmatter above, Codex through `agents/openai.yaml`; this line is the backstop for any host that reads neither.
 
 # Rename Agent
 
@@ -22,9 +24,9 @@ Two gates, both intentional: don't "fix" either by adding a grant.
 |---|---|
 | `IDENTITY.md` → `Name`, `Emoji`, `Avatar` | `/agent-kevin:*` slash commands |
 | The avatar image file | `mcp__plugin_agent-kevin_kevin__*` tool names |
-| Prose in `SOUL.md`, `CLAUDE.md`, `USER.md` | `KEVIN_*` / `AGENT_*` env vars |
-| Prose in `knowledge/`, `projects/`, reports | `.kevin/` runtime dir |
-| | `enabledPlugins` in `.claude/settings.json` |
+| Prose in `SOUL.md`, `AGENTS.md`, `USER.md` | `KEVIN_*` / `AGENT_*` env vars |
+| Prose in `knowledge/`, `projects/`, reports | |
+| | `enabledPlugins` in `.claude/settings.local.json` |
 
 The right-hand column is plumbing. None of it surfaces in conversation, and changing
 any of it means forking the plugin and giving up clean updates. Say this out loud if
@@ -69,12 +71,14 @@ rg -P '(?<![/\\])\bKevin\b(?![/\\])' --glob '!knowledge/raw/sessions/**' -l | he
 - **`knowledge/raw/sessions/`** — captured historical transcripts, an append-only record
   of what was actually said. Rewriting them fabricates history, costs a large diff, and
   buys nothing. If the operator insists, say why not once, then do as they ask.
-- **Anything under a dot-directory** — `.git/`, `.kevin/`, `.claude/`, `.mcp.json`.
+- **Anything under a dot-directory** — `.git/`, `.state/`, `.claude/`, `.mcp.json`.
   ripgrep skips hidden paths by default, so this is free, and **you must not pass
-  `--hidden` to get around it.** `.kevin/` is runtime state (compile cursor, logs,
+  `--hidden` to get around it.** `.state/` is runtime state (compile cursor, logs,
   config) and `.claude/settings*.json` plus `.mcp.json` are harness config holding
   absolute paths and permission rules. A stray edit there breaks the session rather
-  than mislabeling a document.
+  than mislabeling a document. **One exception, swept explicitly in Step 4:**
+  `.claude/CLAUDE.md`, the Claude Code bridge — it is prose (its title reads
+  `# CLAUDE.md — Claude Code bridge for Kevin`), not config.
 - **Path segments** — see the lookarounds in the pattern below.
 
 **The home directory is not renamed and must not be.** By convention it's
@@ -115,20 +119,22 @@ Case-sensitive, word-boundary, and path-guarded.
 cd "$HOME_DIR"
 rg -P '(?<![/\\])\bKevin\b(?![/\\])' --glob '!knowledge/raw/sessions/**' -l \
   | while IFS= read -r file; do
-      perl -pi -e 's{(?<![/\\])\bKevin\b(?![/\\])}{Vikrum}g' "$file"
+      perl -pi -e 's{(?<![/\\])\bKevin\b(?![/\\])}{Vega}g' "$file"
     done
+# The bridge is prose too, but it lives under .claude/ where rg does not look.
+[ -f .claude/CLAUDE.md ] && perl -pi -e 's{(?<![/\\])\bKevin\b(?![/\\])}{Vega}g' .claude/CLAUDE.md
 ```
 
 Three properties do the work, and all three are required:
 
-- **Exact case.** Every plumbing token is lowercase (`agent-kevin`, `.kevin`,
+- **Exact case.** Every plumbing token is lowercase (`agent-kevin`,
   `kevin-avatar`, `bin/kevin`) or uppercase (`KEVIN_HOME`), so `Kevin` cannot reach
   them. **Never add `-i`.**
 - **`\b` word boundary.** Catches `Kevin's` (the boundary sits before the apostrophe)
   without matching inside a longer word.
 - **The `/` and `\` lookarounds.** These are what stop the sweep from rewriting the home
   path. Without them, ``~/Documents/Agents/Kevin/`` becomes
-  ``~/Documents/Agents/Vikrum/`` and every documented path in the brain points nowhere.
+  ``~/Documents/Agents/Vega/`` and every documented path in the brain points nowhere.
   Both sides are needed: the home appears with a trailing slash, without one at end of
   line, and backslash-separated on Windows.
 
@@ -147,11 +153,12 @@ Possessives (`Kevin's`) are handled: `\b` sits before the apostrophe.
 Then verify. Two checks, and the second one matters more:
 
 ```bash
-# 1. Nothing renameable left (path hits are expected and correct).
-rg -P '(?<![/\\])\bKevin\b(?![/\\])' --glob '!knowledge/raw/sessions/**' || echo "clean"
+# 1. Nothing renameable left (path hits are expected and correct). The bridge is named
+#    explicitly because it is hidden from rg's default walk.
+rg -P '(?<![/\\])\bKevin\b(?![/\\])' --glob '!knowledge/raw/sessions/**' . .claude/CLAUDE.md || echo "clean"
 
 # 2. Home paths survived intact — this must still return hits, not zero.
-rg -n 'Agents/Kevin|agent-kevin|\.kevin/|KEVIN_' --glob '!knowledge/raw/sessions/**' | head -20
+rg -n 'Agents/Kevin|agent-kevin|KEVIN_' --glob '!knowledge/raw/sessions/**' | head -20
 ```
 
 If check 2 comes back empty on a home that had path references before the sweep,
@@ -167,8 +174,8 @@ real false-positive class. Scan for them rather than trusting the count.
 Do not commit. The HOME is the operator's, and some homes have a separated git dir the
 agent can't write to anyway. Print what changed and let them commit.
 
-Close with what did NOT change and why, in two lines: the slash commands, tool names,
-env prefix and `.kevin/` dir still say kevin because they come from the plugin
+Close with what did NOT change and why, in two lines: the slash commands, tool names
+and env prefix still say kevin because they come from the plugin
 manifest, and that's what keeps `/plugin update` working. Nobody sees them but you.
 
 ## Notes

@@ -1,5 +1,6 @@
 import { FOLDERS } from '@/config';
-import { chmodSync, mkdirSync, renameSync, writeFileSync } from 'fs';
+import { randomUUID } from 'node:crypto';
+import { chmodSync, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'fs';
 import { dirname, relative } from 'path';
 
 // ── Path helpers ──────────────────────────────────────────────────────
@@ -15,20 +16,38 @@ export function repoRelative(absolutePath: string): string {
   return rel.startsWith('..') || rel === '' ? absolutePath : rel;
 }
 
-
 // ── Filesystem helpers ────────────────────────────────────────────────
 
+const existingTarget = (path: string): string => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+};
+
 /**
- * Atomic write: serialise to a sibling `.tmp` file, then rename. A crash
- * between write and rename leaves the previous file intact.
+ * Atomic write: serialise to a uniquely named sibling temp file, then rename. A crash leaves the
+ * previous file intact, and concurrent writers never share a temp file.
  */
 export function writeFileAtomic(path: string, content: string | Uint8Array, mode?: number): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = path + '.tmp';
-  writeFileSync(tmp, content);
-  if (mode !== undefined) chmodSync(tmp, mode);
-  renameSync(tmp, path);
+  // A symlinked file (settings kept in a dotfiles repo) is written through, never replaced by a copy.
+  const target = existingTarget(path);
+  mkdirSync(dirname(target), { recursive: true });
+  const tmp = `${target}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tmp, content);
+    if (mode !== undefined) {
+      chmodSync(tmp, mode);
+    }
+    renameSync(tmp, target);
+  } catch (error) {
+    rmSync(tmp, { force: true });
+    throw error;
+  }
 }
+
+export const countOf = (count: number, unit: string): string => `${count} ${unit}${count === 1 ? '' : 's'}`;
 
 /** Atomic JSON write — thin wrapper over `writeFileAtomic`. */
 export function writeJsonAtomic(path: string, value: unknown, mode?: number): void {

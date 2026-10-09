@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
-import { RUNTIME_DIR_DEFAULT } from '@/shared/naming';
+import { HOME_MARKER_FILES, RUNTIME_DIR, pluginName } from '@/shared/naming';
 
 /**
  * `pre-compact` differs from `session-end` in exactly two ways — a `Pre-Compact`
@@ -26,7 +26,11 @@ let captureSession: typeof import('@/knowledge/session-capture').captureSession;
 const writeTranscript = (turns: number): void => {
   const lines = Array.from({ length: turns }, (_unused, index) =>
     JSON.stringify({
-      message: { role: index % 2 === 0 ? 'user' : 'assistant', content: `message number ${index + 1}` }
+      message: {
+        role: index % 2 === 0 ? 'user' : 'assistant',
+        content: `message number ${index + 1}`,
+        model: 'claude-test-1'
+      }
     })
   );
   writeFileSync(transcriptPath, lines.join('\n'), 'utf-8');
@@ -37,7 +41,8 @@ const capture = (mode: 'session-end' | 'pre-compact', sessionId: string) =>
 
 beforeAll(async () => {
   mkdirSync(SESSIONS, { recursive: true });
-  mkdirSync(resolve(HOME, RUNTIME_DIR_DEFAULT), { recursive: true });
+  mkdirSync(resolve(HOME, RUNTIME_DIR), { recursive: true });
+  writeFileSync(resolve(HOME, RUNTIME_DIR, HOME_MARKER_FILES[0]), `${JSON.stringify({ plugin: pluginName() })}\n`);
   ({ captureSession } = await import('@/knowledge/session-capture'));
 });
 
@@ -61,6 +66,7 @@ describe('capture modes', () => {
     expect(result.saved).toBe(true);
     const written = readFileSync(resolve(SESSIONS, `${result.saved && result.filename}`), 'utf-8');
     expect(written).toContain('### Pre-Compact');
+    expect(written).toContain('· turns 1–5 · claude: claude-test-1');
     expect(written).not.toContain('### Session (');
   });
 
@@ -70,5 +76,16 @@ describe('capture modes', () => {
     expect(result.saved).toBe(true);
     const written = readFileSync(resolve(SESSIONS, `${result.saved && result.filename}`), 'utf-8');
     expect(written).toContain('### Session (');
+  });
+
+  test('a turn cut inside a code fence gets the fence closed before the truncation marker', async () => {
+    const opened = `look:\n\`\`\`ts\n${'x'.repeat(20_000)}\n\`\`\`\ndone`;
+    writeFileSync(transcriptPath, JSON.stringify({ message: { role: 'user', content: opened } }), 'utf-8');
+    const result = await capture('session-end', 'fencecut');
+    expect(result.saved).toBe(true);
+    const written = readFileSync(resolve(SESSIONS, `${result.saved && result.filename}`), 'utf-8');
+    const block = written.slice(written.indexOf('[fencecut]'));
+    expect(block).toMatch(/\n\`\`\`\n\[… \d+ chars truncated\]/);
+    expect((block.match(/^\s*\`\`\`/gm) ?? []).length % 2).toBe(0);
   });
 });

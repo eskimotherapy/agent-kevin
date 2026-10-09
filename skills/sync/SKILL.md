@@ -1,10 +1,12 @@
 ---
 name: sync
-description: End-to-end refresh — fast-forward the default branches of any configured code repos so Kevin grounds against current code, compile pending raw inputs, lint+fix the wiki, run a flywheel pass across active projects, surface what needs attention (including a pending plugin upgrade and any planning/review skill that's come due, with the slash command to run it), optionally chain into a morning or evening briefing, snapshot recent Claude Code sessions (where-am-i radar), then refresh both dashboards (TASKS.md + dashboard.html) last so they capture the briefing's news and the run's final state, commit the brain's pending changes as grouped history commits when the HOME repo is local-only on main, and close with a short interview offering concrete next steps (only when something's actually surfaced) that you can act on now or queue as a task. Run anytime you want to bring Kevin's state fully current and get one consolidated update. Heavier than quick-pulse, lighter than running each skill by hand.
-allowed-tools: mcp__plugin_agent-kevin_kevin__github_fast_forward, mcp__plugin_agent-kevin_kevin__compile_status, mcp__plugin_agent-kevin_kevin__compile_next, mcp__plugin_agent-kevin_kevin__compile_write, mcp__plugin_agent-kevin_kevin__knowledge_lint, mcp__plugin_agent-kevin_kevin__memory_prune, mcp__plugin_agent-kevin_kevin__links_rewrite, mcp__plugin_agent-kevin_kevin__dashboard, mcp__plugin_agent-kevin_kevin__report_write, mcp__plugin_agent-kevin_kevin__task_query, mcp__plugin_agent-kevin_kevin__task_get, mcp__plugin_agent-kevin_kevin__task_scan, mcp__plugin_agent-kevin_kevin__task_update, mcp__plugin_agent-kevin_kevin__task_thread, mcp__plugin_agent-kevin_kevin__task_close, mcp__plugin_agent-kevin_kevin__task_create, mcp__plugin_agent-kevin_kevin__web_search, Skill(agent-kevin:where-am-i), AskUserQuestion, Read, Write, Edit, Glob, Grep, Bash
+description: End-to-end refresh — fast-forward configured code repos, compile pending raw inputs, lint and fix the wiki, run a flywheel pass, surface what needs attention (a pending plugin upgrade, a planning or review skill that's come due), optionally chain into a morning or evening briefing, refresh focus and both dashboards, commit the brain's pending changes when the HOME repo is local-only, and close with concrete next steps to act on now or queue as a task. Run anytime to bring Kevin's state fully current in one consolidated update. Heavier than a briefing pulse, lighter than running each skill by hand.
+allowed-tools: mcp__plugin_agent-kevin_kevin__github_fast_forward, mcp__plugin_agent-kevin_kevin__compile_status, mcp__plugin_agent-kevin_kevin__compile_next, mcp__plugin_agent-kevin_kevin__compile_write, mcp__plugin_agent-kevin_kevin__knowledge_lint, mcp__plugin_agent-kevin_kevin__memory_prune, mcp__plugin_agent-kevin_kevin__links_rewrite, mcp__plugin_agent-kevin_kevin__dashboard, mcp__plugin_agent-kevin_kevin__report_write, mcp__plugin_agent-kevin_kevin__task_query, mcp__plugin_agent-kevin_kevin__task_get, mcp__plugin_agent-kevin_kevin__task_scan, mcp__plugin_agent-kevin_kevin__task_update, mcp__plugin_agent-kevin_kevin__task_thread, mcp__plugin_agent-kevin_kevin__task_close, mcp__plugin_agent-kevin_kevin__task_create, mcp__plugin_agent-kevin_kevin__web_search, WebSearch, Skill(agent-kevin:focus), Skill(agent-kevin:goals), Skill(agent-kevin:roadmap), Skill(agent-kevin:self-review), AskUserQuestion, Read, Write, Edit, Glob, Grep, Bash
 ---
 
 # Sync
+
+> **Plugin root.** Claude Code fills in `CLAUDE_PLUGIN_ROOT`; Codex leaves it unset. Under Codex, read every `CLAUDE_PLUGIN_ROOT` path in this skill and its playbooks as this skill's base directory two levels up (the `<skill>` block's `<path>`).
 
 One pass through every maintenance op, in dependency order, ending in a single status line the user can scan in a second. Use this when you've been away for a while, when you want to start a session fresh, or when something feels stale and you don't want to think about which skill to run.
 
@@ -12,8 +14,8 @@ One pass through every maintenance op, in dependency order, ending in a single s
 
 Optional first arg selects a briefing to chain after sync completes:
 
-- `morning` — run the [morning-briefing](../morning-briefing/SKILL.md) protocol at step 8.
-- `evening` — run the [evening-briefing](../evening-briefing/SKILL.md) protocol at step 8.
+- `morning` — run the briefing skill's [morning](../briefing/references/playbooks/morning.md) playbook at step 9.
+- `evening` — run the briefing skill's [evening](../briefing/references/playbooks/evening.md) playbook at step 9.
 - _(none)_ — pick automatically, catch-up-aware: a forgotten morning brief still runs in the afternoon instead of silently becoming an evening one. Check whether a morning brief already ran today (day starts at 3am): glob `<HOME>/reports/briefings/<today>-*-morning.md`, or read today's section of `reports/index.md` if the SessionStart hook already injected it. Then:
   - **No morning brief today and it's 3am–9pm** → **morning** (catch-up — even at 5pm).
   - **Morning already ran, or it's 9pm–3am** → **evening** (past 9pm the day is closing; a morning brief would be theater).
@@ -35,7 +37,7 @@ Fast-forward the default branches of every repo Kevin grounds against, so the re
 mcp__plugin_agent-kevin_kevin__github_fast_forward
 ```
 
-No arguments: repos default to `AGENT_CODE_PATH` plus `AGENT_GIT_REPOS` (per-agent spellings like `KEVIN_CODE_PATH` override). Both are optional — many operators run Kevin with no codebase at all, and the tool then reports an empty list, which reads as `🖥 Code — none configured` and is skipped silently. It returns per-repo and per-branch status; read them into the `🖥 Code` line.
+No arguments: repos default to `AGENT_CODE_PATH` plus `AGENT_GIT_REPOS` (per-agent spellings like `KEVIN_CODE_PATH` override). Both are optional — many operators run Kevin with no codebase at all, and the tool then reports an empty list, which reads as `💻 Code — none configured` and is skipped silently. It returns per-repo and per-branch status; read them into the `💻 Code` line.
 
 **Why an MCP tool and not Bash here.** The Claude Code seatbelt gives non-proxied clients no DNS at all, so a `git fetch` over an SSH remote dies at hostname resolution — under a sandboxed session the Bash version of this step was a guaranteed no-op for any repo with a `git@github.com:` remote, which is most of them. The MCP server runs outside that sandbox, the same reason the rest of the `github_*` family lives there. It authenticates with the fine-grained read-only PAT (`GITHUB_TOKEN`) over HTTPS rather than the operator's SSH key: a scoped, rotatable, fetch-only credential instead of one that can also push and force-push everywhere. The checkout's own remote is left exactly as it is, so the operator's pushes keep using their key.
 
@@ -53,9 +55,9 @@ Why each guard is there — this step touches the operator's working repos, so i
 - **`--prune` only removes remote-tracking refs.** Local branches whose upstream disappeared are left alone (verified) — pruning `origin/feature` never deletes `feature`.
 - **A failed fetch is not a failed sync.** No pack, no grant, no network — report it and continue. Code freshness is a convenience here, not a precondition for the knowledge chain.
 
-Report the outcome in the `🖥 Code` line of the output block. `UPDATED` collapses to a count (`main +12`); a run that's entirely `CURRENT` collapses to a single "all current" line. `AHEAD` means the branch has unpushed local commits and origin has nothing new — informational, not a problem, and emphatically not a divergence. `NOT_FAST_FORWARD` and `SKIPPED_DIRTY` are worth surfacing (that branch is now knowingly behind); `CLAIMED_BY_WORKTREE` is normal on a multi-worktree machine and should read as informational, not as a problem. Never "fix" a diverged, dirty, or worktree-held branch — surface it and let the operator decide.
+Report the outcome in the `💻 Code` line of the output block. `UPDATED` collapses to a count (`main +12`); a run that's entirely `CURRENT` collapses to a single "all current" line. `AHEAD` means the branch has unpushed local commits and origin has nothing new — informational, not a problem, and emphatically not a divergence. `NOT_FAST_FORWARD` and `SKIPPED_DIRTY` are worth surfacing (that branch is now knowingly behind); `CLAIMED_BY_WORKTREE` is normal on a multi-worktree machine and should read as informational, not as a problem. Never "fix" a diverged, dirty, or worktree-held branch — surface it and let the operator decide.
 
-`NOT_CONFIGURED` means the GitHub pack isn't set up in this home (no `GITHUB_TOKEN`): the tool reports it instead of failing, nothing was touched, and the right line is one neutral clause — `🖥 Code — skipped (GitHub pack not configured)` — plus `/agent-kevin:configure-skills` if the operator wants it on. Never dress this up as a problem; the rest of the chain is unaffected.
+`NOT_CONFIGURED` means the GitHub pack isn't set up in this home (no `GITHUB_TOKEN`): the tool reports it instead of failing, nothing was touched, and the right line is one neutral clause — `💻 Code — skipped (GitHub pack not configured)` — plus `/agent-kevin:configure-skills` if the operator wants it on. Never dress this up as a problem; the rest of the chain is unaffected.
 
 `FETCH_FAILED` carries a `reason`, and the three cases need different words. `NO_ACCESS` means the token authenticated but isn't authorized for that repo — it needs `Contents: Read`, and for an org repo an admin has to approve it; say that plainly instead of implying the repo is broken. `AUTH` is narrower: GitHub rejected the credential itself (expired, revoked, malformed), so the fix is re-minting, not re-scoping. `NETWORK` is just no egress. `NO_ACCESS` covers three observed shapes — `403` for a PAT the org hasn't approved, `403` for an approved PAT missing `Contents: Read`, and `404 Repository not found` for a repo the token can't see, since GitHub hides private-repo existence. The code alone doesn't separate the two `403`s, but one probe does: a pending token can only read *public* resources, so if `github_pr_list` returns private PRs the token is already approved and the missing grant is `Contents: Read`. Run that check before naming a cause.
 
@@ -73,6 +75,8 @@ If anything is pending, loop:
 3. Read the `prompt` field carefully; perform the synthesis using Read/Write/Edit per its instructions.
 4. `mcp__plugin_agent-kevin_kevin__compile_write` with the `itemId`.
 5. Goto 1.
+
+When the loop compiled at least one item, run knowledge-compile's [gap pass](../knowledge-compile/SKILL.md#gap-pass-on-completion) as written. It is the only writer of `## Open Questions`, a section loaded into every session, and without it the section keeps flagging gaps that were filled long ago.
 
 If nothing is pending, skip to step 2.
 
@@ -104,18 +108,16 @@ Lint with `fix:true` already calls this internally — running it again is a no-
 
 ### 5. Flywheel pass
 
-Run the [flywheel](../flywheel/SKILL.md) protocol — cross-project work sweep. Touch each active project at least briefly, advance/update/close tasks, capture decisions. Placement is deliberate: after the wiki is clean (steps 1-4) so the flywheel reads a current memory index, but **before** scan + dashboard (steps 6 and 10) so those reflect the post-flywheel task state.
+Read the flywheel skill in full, [`../flywheel/SKILL.md`](../flywheel/SKILL.md) from this skill's base directory, then run its protocol as written: the session catch-up, the sweep with its stalled-task test, the archive sweep, roadmap reconciliation, concepts, decisions, and the persisted snapshot. Placement is deliberate: after the wiki is clean (steps 1-4) so the flywheel reads a current memory index and today's compiled daily summaries, but **before** scan + dashboard (steps 6 and 11) so those reflect the post-flywheel task state.
 
-Quick form for one-shot execution:
-1. Read `<HOME>/knowledge/memory/index.md` `## Active Threads` for current portfolio state, then the `ROADMAP` object in `<HOME>/roadmap.html` (grep for `const ROADMAP`, read from there to EOF) as the strategic frame — plus `projects/<slug>/roadmap.html` for any project you go deep on.
-2. For each active project, `mcp__plugin_agent-kevin_kevin__task_query` with `{ project, status: "active" }` and `{ project, status: "open" }`.
-3. For each task: **advance** (concrete work), **update** (`task_thread` with new info, `task_update` for status/priority changes), **close** (`task_close`), or **defer** (set blocked + reason).
-4. **Archive sweep — unconditional.** Move every `status: done` / `status: cancelled` task file from `projects/<slug>/tasks/` into `projects/<slug>/tasks/archive/`. This is a deterministic janitor that runs every sync, independent of whether step 3 made any mutations. Discover candidates with `grep -l '^status: \(done\|cancelled\)' projects/*/tasks/*.md`; for each match, `mkdir -p` the project's archive dir and `mv` the file in. Don't touch files already under `archive/`.
-5. If cross-cutting patterns emerge across ≥2 projects, draft a `<HOME>/knowledge/concepts/<slug>.md` and add a bullet to `knowledge/index.md` `## Concepts`.
-6. Log architectural decisions to `<HOME>/knowledge/memory/index.md` `## Recent Decisions`, and flip any roadmap milestone `status` this run actually moved (status values only, evidence-backed; structural changes and drift go in the output for the operator, never a regeneration).
-7. **Persist flywheel snapshot.** Call `mcp__plugin_agent-kevin_kevin__report_write` with `category: 'briefings'`, `slug: 'flywheel'`, `skill: 'flywheel'`, a one-line title, a body covering projects touched + tasks moved + concepts drafted, and `status: 'findings'` if anything moved (closes, updates, threads, concepts, decisions) or `status: 'clean'` if only the archive sweep ran. The morning brief reads these to pick up the trail across sessions.
+Inside sync, these overrides apply, and nothing else differs:
 
-Bound the breadth: touch every active project, don't sink the whole session into one. The archive sweep (step 4) is the one mechanical action that always runs — closing tasks throughout the week without archiving lets `Recently Closed` accumulate and clutters the active dirs. Steps 4 and 7 are unconditional; everything else fires only when there's real work to do. Skip the in-skill wrap summary — that lands in step 7 below as part of the sync output. Flywheel's orient sub-steps (dashboard refresh, TASKS.md read, task_scan) are intentionally fanned out across sync's steps 6-10 (scan at 6, the dust-settled read at 7, the dashboard render last at 10) so they reflect post-flywheel — and post-briefing — state, not pre-flywheel.
+- **No dashboard calls.** Skip every `dashboard` call the protocol makes (in orient and after the archive sweep). Step 11 renders once at the end, so the dashboards reflect post-flywheel and post-briefing state. Since nothing has re-rendered `TASKS.md` this run, take the sweep's task list from `task_query` per project (`{ project, status: "active" }` and `{ project, status: "open" }`) rather than from its Active section: a task file edited by hand never re-renders it.
+- **No optional `task_scan`** in orient; step 6 runs it.
+- **No wrap** (protocol step 8); its content goes in the ⚙️ Flywheel output block.
+- **No stalled-task question** (protocol step 9); step 13 asks it. Carry the stalled list forward.
+- **No missing-roadmap note** in the ⚙️ Flywheel block; step 6's cadence check carries it.
+- **Persist before step 6**, with the stalled list as it stands. Step 13's answers land in the task files.
 
 ### 6. Surface what needs attention
 
@@ -123,21 +125,22 @@ Bound the breadth: touch every active project, don't sink the whole session into
 mcp__plugin_agent-kevin_kevin__task_scan
 ```
 
-Returns `{ unblocked, autoBlocked, autoClosed, overdue, stale, priorityBumps, pendingIds }`. **`task_scan` is read-only — it computes these buckets but persists nothing.** Frontmatter `status` stays the source of truth (both TASKS.md and the dashboard count blocked/active from frontmatter, never from this scan). Treat every bucket as a human-judgment queue: when a computed `unblocked` / `autoBlocked` / `autoClosed` / `manualClosed` is genuinely right, apply it explicitly with `task_update` / `task_close`; surface `overdue` / `stale` / `priorityBumps` in the output. Note `autoBlocked` over-reports while archived done-deps aren't loaded into the dependency map — verify the dep is actually unresolved before acting.
+Returns `{ unblocked, autoBlocked, autoClosed, overdue, dueSoon, stale, priorityBumps, pendingIds }`; `dueSoon` is open work due within the next 14 days. **`task_scan` is read-only — it computes these buckets but persists nothing.** Frontmatter `status` stays the source of truth (both TASKS.md and the dashboard count blocked/active from frontmatter, never from this scan). Treat every bucket as a human-judgment queue: when a computed `unblocked` / `autoBlocked` / `autoClosed` / `manualClosed` is genuinely right, apply it explicitly with `task_update` / `task_close`; surface `overdue` / `dueSoon` / `stale` / `priorityBumps` in the output. Note `autoBlocked` over-reports while archived done-deps aren't loaded into the dependency map — verify the dep is actually unresolved before acting.
 
-**Also check for a pending plugin upgrade.** Drift between the installed plugin code and this home's migrated baseline is exactly a "needs attention" item: `/plugin update` refreshes code but never the home's scaffolded files (`CLAUDE.md`, `SOUL.md`, settings, rules), so a stale baseline means migrations are waiting. This is a read-only comparison only — **sync never runs `/upgrade`.** `/upgrade` backs up and mutates HOME files; that's a deliberate, operator-gated beat (and if it pulled new deps/MCP code it needs a Claude Code restart first). Sync's job is to raise the flag, same as the dashboard staleness warning.
+**Also check for a pending plugin upgrade.** Drift between the installed plugin code and this home's migrated baseline is exactly a "needs attention" item: `/plugin update` refreshes code but never the home's scaffolded files (`AGENTS.md`, `SOUL.md`, settings, rules), so a stale baseline means migrations are waiting. This is a read-only comparison only — **sync never runs `/upgrade`.** `/upgrade` backs up and mutates HOME files; that's a deliberate, operator-gated beat (and if it pulled new deps/MCP code it needs a Claude Code restart first). Sync's job is to raise the flag, same as the dashboard staleness warning.
 
 ```bash
 HOME_DIR="${KEVIN_HOME:-$PWD}"
-[ -d "$HOME_DIR/.kevin" ] || echo "NOT_AN_AGENT_HOME: $HOME_DIR"
-# NOT_AN_AGENT_HOME → STOP the whole sync: no .kevin/ data dir means $HOME_DIR
+DATA_DIR="$HOME_DIR/.state"; [ -f "$DATA_DIR/version.json" ] || [ -f "$DATA_DIR/knowledge.json" ] || DATA_DIR="$HOME_DIR/.kevin"
+[ -f "$DATA_DIR/version.json" ] || [ -f "$DATA_DIR/knowledge.json" ] || echo "NOT_AN_AGENT_HOME: $HOME_DIR"
+# NOT_AN_AGENT_HOME → STOP the whole sync: no marked data dir means $HOME_DIR
 # isn't this agent's scaffolded home, so every downstream read/write would hit
 # the wrong tree. Tell the operator to set KEVIN_HOME or relaunch from the
 # agent home.
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
 INSTALLED=$(grep -o '"version"[[:space:]]*:[[:space:]]*"[^"]*"' "$PLUGIN_ROOT/.claude-plugin/plugin.json" | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
-if [ -f "$HOME_DIR/.kevin/version.json" ]; then
-  BASELINE=$(grep -o '"templateVersion"[[:space:]]*:[[:space:]]*"[^"]*"' "$HOME_DIR/.kevin/version.json" | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
+if [ -f "$DATA_DIR/version.json" ]; then
+  BASELINE=$(grep -o '"templateVersion"[[:space:]]*:[[:space:]]*"[^"]*"' "$DATA_DIR/version.json" | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
 else
   BASELINE=""
 fi
@@ -155,67 +158,89 @@ Interpret (mirrors the upgrade skill's guards, nudge-only — no semver math nee
 - **`baseline == installed`** → current; say nothing.
 - **`baseline != installed`** → surface `Plugin vINSTALLED installed · home migrated to vBASELINE — run /upgrade`.
 
-**Also check planning + review cadence.** The calendar-cadence skills (weekly-goals, monthly-goals, yearly-goals, self-review) are interactive interviews marked `disable-model-invocation: true` — they only run when the operator types the slash command, never on their own and never via the Skill tool. Sync can't run them; its job is to **notice when one is due and surface the nudge**, same as it does for a pending plugin upgrade. This step is read-only detection:
+**Also check planning + review cadence.** The calendar cadences (the goals skill's week, month and year playbooks, and self-review) are interactive interviews the operator runs with Kevin, never unattended. Sync's job here is to **notice when one is due and surface the nudge**, same as it does for a pending plugin upgrade; the closing interview (step 13) offers to run it. This step is read-only detection:
 
 ```bash
 bun "${CLAUDE_PLUGIN_ROOT}/skills/sync/scripts/cadence.ts"
 ```
 
-Returns a JSON array of `{ skill, label, lastRun }` for each due item — empty `[]` means nothing's due (the common case; emit no Cadence block). Due rules baked into the script:
+Returns a JSON array of `{ invoke, label, lastRun }` for each due item (`invoke` is the command after the plugin prefix, e.g. `goals week interview`) — empty `[]` means nothing's due (the common case; emit no Cadence block). Due rules baked into the script:
 
-- **weekly-goals** — a new ISO week has begun since `lastRun` (or never run).
-- **monthly-goals** — a new calendar month has begun since `lastRun`.
-- **yearly-goals** — a new calendar quarter has begun since `lastRun`.
-- **self-review** — `raw/user/feedback.md` has new entries since self-review's `lastRun` **and** that run is >14 days old. Count-driven, not pure calendar: stays silent when there's nothing accumulated to process.
+- **goals week interview** — a new ISO week has begun since `lastRun` (or never run).
+- **goals month** — a new calendar month has begun since `lastRun`.
+- **goals year** — a new calendar quarter has begun since `lastRun`.
+- **tax** — the home has a tax project and an entity with `close: monthly` has no close record for last month. Sync only nudges (`/agent-kevin:tax close`): a close needs the operator's statements and receipts, so it never runs unattended. The close records are its watermark.
+- **roadmap** — not a calendar: due whenever `<HOME>/roadmap.html` doesn't exist.
+- **self-review** — the brain pass is monthly: due when `brainLastRun` is 30 or more days old, or absent on a home whose oldest session day-file is a month old (a fresh init stays quiet). The rules pass keeps its feedback rule: new entries in `raw/user/feedback.md` since `lastRun` and that run over 14 days old, or 30 days regardless. `invoke` names what's due (`self-review`, `self-review brain`, `self-review rules`). `snoozeUntil` (Tomorrow) and `skippedOn` (Skip this month) hold it off; step 13 asks it first, on its own.
 
-Watermarks live in `.kevin/cadence.json` (the goals trio, keyed `skill → last-run date`, stamped by each goals skill on completion) and `.kevin/review.json` (`lastRun`, owned by self-review). The check creates nothing; a missing watermark just reads as "due". Surface due items in the `📅 Cadence` output block — a nudge with the slash command, nothing more.
+Watermarks live in `.state/cadence.json` (`goals-week`, `goals-month`, `goals-year` → last-run date, stamped by each goals playbook once its block is written) and `.state/review.json` (`lastRun` and `brainLastRun`, owned by self-review; `snoozeUntil`, `skippedOn` and `skips`, written by step 13). The check creates nothing; a missing watermark just reads as "due". Surface due items in the `📅 Cadence` output block — a nudge with the slash command, nothing more.
+
+**Also take the brain's inventory.** Read-only, and cheap:
+
+```bash
+bun "${CLAUDE_PLUGIN_ROOT}/skills/self-review/scripts/brain-audit.ts"
+```
+
+Read its `counts` into the `🧹 Brain` output line, so decay stays visible between monthly reviews. No questions come from it here; the self-review's brain pass asks them.
 
 ### 7. Read the dust-settled state
 
-After all mutations above, both `projects/TASKS.md` and the lint report at `.kevin/lint.md` are current — `TASKS.md` auto-regenerates on every task mutation (flywheel's closes/updates already rewrote it), and `task_scan` is read-only, so post-scan state equals post-flywheel state. Read them once each — these are your sources for the summary, not the per-tool return values:
+After all mutations above, both `projects/TASKS.md` and the lint report at `.state/lint.md` are current — `TASKS.md` auto-regenerates on every task mutation (flywheel's closes/updates already rewrote it), and `task_scan` is read-only, so post-scan state equals post-flywheel state. Read them once each — these are your sources for the summary, not the per-tool return values:
 
 ```
 Read <HOME>/projects/TASKS.md
-Read <HOME>/.kevin/lint.md
+Read <HOME>/.state/lint.md
 Read <HOME>/knowledge/memory/index.md   # for narrative context
 ```
 
-### 8. Briefing
+### 8. Pull the focus queue
+
+Invoke the `focus` skill with `refresh` (its [refresh](../focus/references/playbooks/refresh.md) playbook,
+via the Skill tool) so the home focus view carries what's waiting on the operator right now: their pull
+requests, the reviews they owe, and with Slack connected the replies they owe. Run it on every sync, not
+only in the morning: the queue is the part of focus that goes stale fastest. Inside sync, skip the
+playbook's first-run offers and its card; carry its QUEUE line into the output's 🎯 Focus line. A source
+it can't read stays a note on the page, never a failed sync.
+
+Placed before the briefing on purpose: the morning brief reads focus through `focus_write`, so its Today
+section sees the fresh queue, and step 11's dashboard render shows it.
+
+### 9. Briefing
 
 Resolve which briefing to run: the explicit `morning`/`evening` arg wins; with no arg use the catch-up-aware auto-selection from `## Arguments` (morning if none ran today and it's 3am–9pm, else evening). Then inline the matching protocol:
 
-- `morning` → run [morning-briefing](../morning-briefing/SKILL.md) **in full** — render every section of its compose template (🌅 header · 🎯 Today · 📦 Drafted · 📈 Goals · 🏗️ Projects · 🕸️ Stale · 🌐 Signals · 📰 News · 👉 Today · 🍌), 400–600 words. **Step-7 reuse is narrow:** only the task/thread/scan + memory-index context is already in hand — don't re-query *those*. You still owe the briefing's other inputs: Glob + read today's raw sessions, the project-delta `find` + `git log`, the last-7-days briefings novelty check, and **2–4 focused `mcp__plugin_agent-kevin_kevin__web_search` clusters** (the plugin's Perplexity-backed tool, **not** Claude's built-in `WebSearch`) **— including a geopolitics / Muslim-world news cluster, not just the work-signal one**. Then **call `report_write` per the briefing skill's `## Persist` section** — compose-without-persist is a bug (not done until `reports/index.md` shows today's entry). Do **not** collapse the eight sections into a prose summary; match the depth of a standalone briefing.
-- `evening` → run [evening-briefing](../evening-briefing/SKILL.md) **in full** — its complete section template, not a summary. Narrow step-7 reuse (task/memory context already loaded); still pull today's git log + closed-today tasks + raw sessions. Evening intentionally skips 🌐 Signals / 📰 News (scoped to closing the day). Then **call `report_write` per the briefing skill's `## Persist` section** — not done until persisted.
+- `morning` → run the [morning](../briefing/references/playbooks/morning.md) playbook **in full** — render every section of its compose template (🌅 header · 🎯 Today · 📦 Drafted · 📈 Goals · 🏗️ Projects · 🕸️ Stale · 🌐 Signals · 📰 News · 👉 Today · agent-emoji sign-off), 400–600 words. **Step-7 reuse is narrow:** only the task/thread/scan + memory-index context is already in hand — don't re-query *those*. You still owe the briefing's other inputs: Glob + read today's raw sessions, the project-delta `find` + `git log`, the last-7-days briefings novelty check, and **2–4 focused `mcp__plugin_agent-kevin_kevin__web_search` clusters** (the plugin's Perplexity-backed tool; without `PERPLEXITY_API_KEY`, the briefing's built-in-search fallback) **— including a geopolitics cluster plus any region or community the operator's signal topics name, not just the work-signal one**. Then **call `report_write` per the playbook's `## Persist` section** — compose-without-persist is a bug (not done until `reports/index.md` shows today's entry). Do **not** collapse the eight sections into a prose summary; match the depth of a standalone briefing.
+- `evening` → run the [evening](../briefing/references/playbooks/evening.md) playbook **in full** — its complete section template, not a summary. Narrow step-7 reuse (task/memory context already loaded); still pull today's git log + closed-today tasks + raw sessions. Evening intentionally skips 🌐 Signals / 📰 News (scoped to closing the day). Then **call `report_write` per the playbook's `## Persist` section** — not done until persisted.
 
 To run a sync with no briefing at all, say so explicitly (e.g. "sync only").
 
-### 9. Session radar
+### 10. Session radar
 
-Invoke the [where-am-i](../where-am-i/SKILL.md) skill (via the Skill tool, default 24h
-window) — a snapshot of the Claude Code sessions scoped to the HOME plus the code tree
-(where-am-i's default multi-root scope), so the sync run
+Invoke the `focus` skill with `where-am-i` (its [where-am-i](../focus/references/playbooks/where-am-i.md)
+playbook, via the Skill tool, default 24h window) — a snapshot of the Claude Code sessions scoped to the HOME plus the code tree
+(the playbook's default multi-root scope), so the sync run
 leaves behind a dated record of which threads were live and where each stood. It owns
 the radar end to end: scans the sessions, writes the per-session summaries, renders the
 digest, and persists the report (`category: 'radar'`). Skip only if it reports zero
-sessions. Don't reimplement its steps inline — `where-am-i` is the single source of truth.
+sessions. Don't reimplement its steps inline — the playbook is the single source of truth.
 
 Independent of the wiki state, so order doesn't matter for correctness — placed here so
-the radar report lands in `reports/index.md` before step 10's dashboard render picks it
+the radar report lands in `reports/index.md` before step 11's dashboard render picks it
 up.
 
-### 10. Regenerate the dashboards (last)
+### 11. Regenerate the dashboards (last)
 
-This is the final step — it runs **after** the briefing, on purpose. `dashboard.html`'s News section is harvested from `reports/briefings/*.md`, and the Reports tab reads `reports/index.md` — both of which step 8 just wrote. Rendering here (rather than before the briefing) is what lets the dashboard show the current run's news and report entry instead of the previous run's. By now every upstream producer has run: compile, lint, flywheel mutations, scan, the briefing, and the session radar.
+This is the final step — it runs **after** the briefing, on purpose. `dashboard.html`'s News section is harvested from `reports/briefings/*.md`, and the Reports tab reads `reports/index.md` — both of which step 9 just wrote. Rendering here (rather than before the briefing) is what lets the dashboard show the current run's news and report entry instead of the previous run's. By now every upstream producer has run: compile, lint, flywheel mutations, scan, the briefing, and the session radar.
 
-One call rebuilds both `<HOME>/dashboard.html` and `projects/TASKS.md` — call it once here, nowhere else in sync. It runs even for "sync only" (it just won't have new briefing news to pick up):
+One call rebuilds both `<HOME>/dashboard.html` and `projects/TASKS.md` — call it once here, nowhere else in sync. It runs even for "sync only" (it just won't have new briefing news to pick up). Pass `sync: true` so the tool records this run as the last sync before it renders: the dashboard's last-sync age and the sync notice (the banner line, or the row above the prompt) both read that stamp.
 
 ```
-mcp__plugin_agent-kevin_kevin__dashboard
+mcp__plugin_agent-kevin_kevin__dashboard  { sync: true }
 ```
 
 Returns `{ path, bytes, tasks: { active, blocked, overdue, stale, closedRecent } }`. One call, no judgment needed.
 
-### 11. Commit the brain history
+### 12. Commit the brain history
 
 Everything above has now written its outputs — compiled knowledge, lint fixes, task mutations, reports, the freshly rendered dashboards. Commit them, so the brain's git history records the run instead of waiting for the operator to remember (they never do):
 
@@ -225,29 +250,37 @@ bun "${CLAUDE_PLUGIN_ROOT}/skills/sync/scripts/commit-brain.ts"
 
 The script is the guard, not the model: it commits **only** when the HOME repo is on `main`/`master` with **no remote configured** — a remoted brain is the operator's own push workflow, out of scope — and it never pushes or amends. Changes are grouped into ordered commits so history stays legible: `Sync: update knowledge` (the knowledge root + root identity files), `Sync: update projects`, `Sync: save reports`, `Sync: update state` (runtime dir, `.claude`, dashboards, plus any other tracked edit as catch-all). `.gitignore` still fences secrets. Untracked files outside those roots are never committed — they come back in `leftUncommitted` for the report; a stray scratch file shouldn't enter history silently. The guard matrix lives in `scripts/commit-brain.test.ts`.
 
-Read the JSON into the `💾 Brain` output line. `CLEAN` and the `SKIPPED_*` statuses are one neutral clause, never dressed up as problems. `COMMIT_BLOCKED` means git couldn't write the repo — surface its `detail`, which carries the likely fix (a split git dir needs a `permissions.additionalDirectories` grant); don't hand-run git to force the commit through. The closing interview's own task mutations (step 12) land in the next sync's commit — that's fine.
+Read the JSON into the `💾 Brain` output line. `CLEAN` and the `SKIPPED_*` statuses are one neutral clause, never dressed up as problems. `NOT_A_REPO` means history is off (or its folder is gone, which its `detail` says), and `SKIPPED_NO_SNAPSHOT` means its setup stopped before the first snapshot (sync never makes that one): either way one neutral clause pointing at `/agent-kevin:history`, which finishes it. `SKIPPED_LINK_MISSING` means a synced folder deleted the home's one-line `.git` link: one clause saying the next session start or `/agent-kevin:history` restores it. `SKIPPED_OTHER_HOME` means this folder's link points at another folder's history (a copied home): surface its `detail` and never commit around it. `COMMIT_BLOCKED` means git couldn't write the repo — surface its `detail`, which carries the likely fix (history kept outside the folder needs its grants, which the history skill records); don't hand-run git to force the commit through. The closing interview's own task mutations (step 13) land in the next sync's commit — that's fine.
 
-### 12. Closing interview — what's next (only when something's actionable)
+### 13. Closing interview — what's next (only when something's actionable)
 
-After the output block (see below), turn the surfaced backlog into a decision. **Gate first:** skip the interview entirely on a clean bill — no overdue/stale item flagged for action, no priority bump, no cadence due, no pending upgrade, and an empty "Suggested next moves" list. The interview exists to act on what sync surfaced; with nothing surfaced, end on the output block (the `✅ Sync complete` one-liner) and stop.
+After the output block (see below), turn the surfaced backlog into a decision. **Gate first:** skip the interview entirely on a clean bill — no overdue/stale item flagged for action, no stalled task from the flywheel, no priority bump, no cadence due, no pending upgrade, and an empty "Suggested next moves" list. The interview exists to act on what sync surfaced; with nothing surfaced, end on the output block (the `✅ Sync complete` one-liner) and stop.
 
-When there *is* something to act on, end with a single `AskUserQuestion` call carrying two questions:
+**Self-review first, on its own.** When step 6's cadence check listed a `self-review…` item, ask about it before anything else, in its own `AskUserQuestion`: "<label> is due (last run <lastRun, or never>; <the 🧹 Brain counts> waiting)", with **Run it now** · **Tomorrow** · **Skip this month**.
 
-1. **"What do you want to tackle next?"** — options are the concrete candidates sync already surfaced in steps 6–7: the 2–3 "Suggested next moves", plus any overdue/stale item flagged for action, the due cadence skill (`/weekly-goals`, `/monthly-goals`, `/yearly-goals`, `/self-review`), or the pending `/upgrade`. Each label is the action itself ("Nudge Shiny on al-005", "Run /upgrade"); the description says why it's surfacing now. Pull these straight from state you already read — don't invent options the sync didn't produce. Cap at four; lead with the highest-leverage one.
+- **Run it now** → skip the rest of this interview: the review is the next move. Run self-review through the Skill tool (`agent-kevin:self-review` with the rest of `invoke` as its argument, e.g. `brain`). When `invoke` includes the brain pass (`self-review`, `self-review brain`), hand it the flywheel's stalled tasks, which it asks first. For `self-review rules`, which has no place for them, ask the stalled-task questions (3 and 4 below) in their own call and apply them before starting it.
+- **Tomorrow** → `bun "${CLAUDE_PLUGIN_ROOT}/skills/sync/scripts/review-defer.ts" tomorrow`. **Skip this month** → the same script with `skip`. Then continue with the interview below, unchanged.
+
+Self-review is never one of question 1's options.
+
+When there *is* something to act on, end with a single `AskUserQuestion` call carrying two questions, plus one per stalled task (questions 3 and 4 below). When stalled tasks are the only thing surfaced, ask just those.
+
+1. **"What do you want to tackle next?"** (`multiSelect: true`, so the operator can pick several) — options are the concrete candidates sync already surfaced in steps 6–7: the 2–3 "Suggested next moves", plus any overdue/stale item flagged for action, a line from the flywheel's Untracked work ("File a task for <stream>"), the due cadence (`/goals week interview`, `/goals month`, `/goals year`, `/roadmap`), or the pending `/upgrade`. Each label is the action itself ("Nudge X on ticket Y", "Run /upgrade"); the description says why it's surfacing now. Pull these straight from state you already read — don't invent options the sync didn't produce. Cap at four; lead with the highest-leverage one. A due `roadmap` always takes the first slot, and stands in for a due `goals year` when the Yearly Goals block is missing or from an earlier year, since its build runs that interview first. A stalled task is never an option here; it gets its own question below.
 
    **Freshness gate — verify every candidate against current ground truth before offering it (do NOT skip).** The failure mode here is offering something the operator *already did*, often in the very sessions this sync just compiled. The Pending list in `memory/index.md`, the cadence watermarks, and even today's briefing are lagging views — a task can be closed, a bug already fixed, or a chore already handled between when that state was written and now. So for each candidate, confirm it's still open against the freshest source before it earns a slot:
    - **Task-backed candidate** → re-read the task's frontmatter `status` (a `done`/`cancelled`/`blocked`-on-someone-else task is not a "tackle next"). Prefer items whose status/thread you touched *this run* (flywheel step 5) over anything read only from the stale Pending list.
    - **"Did X get done already?" candidate** (a surfaced bug, a noisy log, a cleanup) → this is exactly the "derived state ≠ source of truth" trap. Check the actual artifact — grep the code, read the file, pull the live log/metric — or scan today's compiled sessions for the fix. If it was handled (even minutes before this sync), drop it. When you can't cheaply verify, phrase it as a *verification* step ("confirm X is still an issue"), never as a bare "do X".
    - **Cadence/upgrade candidate** → only surface if the step-6 check *this run* said it's due (watermark null/stale) AND you didn't see it satisfied in today's sessions. A cadence the operator just ran or consciously skipped is not a fresh suggestion.
    - **Prefer today's deltas.** The best next-move candidates come from what *moved* this run — a task closed today that unblocks a dependent, a follow-up the just-compiled sessions explicitly named as "next", a flag raised in the briefing. Rank those above anything lifted from long-standing Pending bullets. If freshness-checking empties the list, offer fewer options (or none — re-gate: a fully-verified-empty list means skip the interview).
-2. **"Act on it now, or queue it as a task?"** — options `Act now` / `Queue as a task`.
+2. **"Act on them now, or queue them as tasks?"** — options `Act now` / `Queue as tasks`. The answer applies to every pick.
+3. and 4. **One question per stalled task** from the flywheel (step 5), most overdue first, at most two; the rest stay listed in its report. Each names the task and how long it's been overdue, with the options and their effects from the flywheel's step 9 (Push a week · Park · Blocked · Cancel). Before asking, re-read each one's frontmatter: step 6 or a concurrent session may have moved it, and a task no longer open or active, or updated today, is dropped from the questions. Apply each answer as that step says; an unanswered question changes nothing. The task's `updated` moves to today, so it isn't stalled on the next run.
 
-Then honor the second answer:
+Apply the stalled-task answers first, so nothing below can skip them. Then honor the second answer:
 
-- **Act now** → do the chosen step this session. External/outbound actions (emails, messages, public posts, `git push`, anything that leaves the machine) still confirm first per the operating rules — an interview pick is not standing authorization for those.
-- **Queue as a task** → if the choice maps to an existing task, `task_thread` a note and bump priority/status as fitting; otherwise `task_create` one. Confirm the id/title back in a single line, then stop.
+- **Act now** → do the picks this session, one after another in the order they were offered. External/outbound actions (emails, messages, public posts, `git push`, anything that leaves the machine) still confirm first per the operating rules — an interview pick is not standing authorization for those.
+- **Queue as tasks** → for each pick: if it maps to an existing task, `task_thread` a note and bump priority/status as fitting; otherwise `task_create` one. Confirm each id/title back in one line, then stop.
 
-**Exception for cadence/upgrade picks:** the goals/review skills are `disable-model-invocation`, and `upgrade` — though model-invocable — chains sync itself, so sync invoking it would recurse. For those, both answers collapse to the same thing — surface the exact slash command for the operator to type. Don't attempt to invoke them via the Skill tool.
+**Cadence and upgrade picks:** a due goals cadence picked with **Act now** runs through the Skill tool (`agent-kevin:goals` with the rest of `invoke` as its argument, e.g. `week interview`), a due `roadmap` runs `agent-kevin:roadmap` the same way, and **Queue as tasks** files it like any other pick. A tax close needs the operator's documents, and `upgrade` chains sync itself, so sync invoking it would recurse: for those two, both answers collapse to the same thing — surface the exact slash command for the operator to type.
 
 ## Output
 
@@ -265,6 +298,8 @@ One block, tight. Skip empty sections — don't pad.
   - Projects touched: <project1, project2, ...>
   - Tasks closed: <ids | none>
   - Tasks updated/threaded: <ids | none>
+  - Untracked work: <n streams, asked below | none>
+  - Stalled: <ids, asked below | none>
   - New concepts: <slugs | none>
 
 📋 Tasks
@@ -273,16 +308,20 @@ One block, tight. Skip empty sections — don't pad.
       - <overdue/stale items with suggested action — max 3>
       - <priority bumps if any>
 
-🖥 Code (omit entirely when no repos are configured)
-  - <"N repos, all default branches current" | one line per repo/branch that was behind, updated, dirty, or held by a worktree>
+🧹 Brain — <n> stale tasks (<n> dormant) · <n> dormant projects · <n> memory lines · <n> stale articles · oldest waiting since <date>   (omit when every count is 0)
 
-🖥 Dashboard — <HOME>/dashboard.html refreshed
+💻 Code (omit entirely when no repos are configured)
+  - <"N repos, all default branches current" | one line per repo/branch that was behind, updated, dirty, diverged, or held by a worktree>
+
+🎯 Focus — <n PRs (n ready) · n reviews owed · n replies owed, the last with Slack only | a source it couldn't read, in a few words>
+
+📊 Dashboard — <HOME>/dashboard.html refreshed
 
 💾 Brain — <N commits (knowledge, projects, reports, state) | clean | skipped (<reason>) | blocked (<detail>)>
   - left uncommitted: <paths — only when the script reports any>
 
 📅 Cadence (only when something is due — omit entirely when the cadence check returns [])
-  - <label> due (last set <lastRun | never>) → /<skill>
+  - <label> due (last set <lastRun | never>) → /<invoke>
 
 ⬆️ Upgrade (only when drift detected — omit entirely when up to date)
   - <Plugin vINSTALLED installed · home migrated to vBASELINE — run /upgrade>
@@ -292,7 +331,7 @@ One block, tight. Skip empty sections — don't pad.
   - <one line per error, with file path>
 
 💡 Suggested next moves
-  - <2-3 concrete tasks the user could pick up right now, based on what's actually open — each freshness-checked per step 12's gate; drop anything already handled (often in the sessions this sync just compiled), favour today's deltas over stale Pending bullets>
+  - <2-3 concrete tasks the user could pick up right now, based on what's actually open — each freshness-checked per step 13's gate; drop anything already handled (often in the sessions this sync just compiled), favour today's deltas over stale Pending bullets>
 ```
 
 If everything is clean: a one-liner is the right output.
@@ -309,7 +348,7 @@ A pending upgrade or a due cadence item is "something flagged" — if either fir
 
 If a briefing arg was supplied, append the briefing block below the sync block (or below the one-liner). Two blocks, one message — sync on top, briefing underneath. Don't merge them; the shapes are distinct on purpose.
 
-The output block is the last *text* of the run. The step-12 interview, when it fires, comes after it as the closing `AskUserQuestion` — emit the block, then ask. On a clean bill there's no interview; the block (or one-liner) is the end.
+The output block is the last *text* of the run. The step-13 interview, when it fires, comes after it as the closing `AskUserQuestion` — emit the block, then ask. On a clean bill there's no interview; the block (or one-liner) is the end.
 
 ## Boundaries
 
@@ -318,11 +357,11 @@ The output block is the last *text* of the run. The step-12 interview, when it f
 - **Don't open new tasks from this skill.** Surface "needs attention" items in the summary; let the user choose what to file.
 - **One pass only.** If a step fails 3 times, surface the error and stop. Don't loop indefinitely.
 - **Step 0 is fast-forward only.** Never rebase, reset, force, stash, commit, or check out a different branch to make a pull succeed. A diverged, dirty, or worktree-held branch gets reported, not resolved — that's the operator's call. If a future edit to this step needs `checkout` or `stash` to work, the edit is wrong.
-- **Step 11 commits only a local-only brain, via the script.** On main with no remote, plain forward-only commits, never a push. Skipped/blocked/leftover outcomes are reported, not worked around — no hand-run `git add`/`commit` to force what the script declined.
+- **Step 12 commits only a local-only brain, via the script.** On main with no remote, plain forward-only commits, never a push. Skipped/blocked/leftover outcomes are reported, not worked around — no hand-run `git add`/`commit` to force what the script declined.
 
 ## Anti-patterns
 
-- ❌ Running this every session reflexively. Use `quick-pulse` if you just want a status check.
+- ❌ Running this every session reflexively. Use `/briefing pulse` if you just want a status check.
 - ❌ Hiding lint errors because they're "not blocking." If lint flagged 3 errors, list all 3.
 - ❌ Skipping the dust-settled re-read. Per-tool return values are useful for tracing, but the rendered files are the source of truth for the summary.
 - ❌ Writing prose paragraphs in the output. The block format above is the contract.

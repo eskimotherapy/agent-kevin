@@ -1,10 +1,10 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { basename, resolve } from 'node:path';
 
 /**
  * Agent naming — the bottom of the config stack: this agent's env-var prefix,
- * the resolution rule that pairs it with the shared `AGENT_*` names, and the
- * name of its runtime data dir.
+ * the resolution rule that pairs it with the shared `AGENT_*` names, the name
+ * of its runtime data dir, and how a data dir is recognised as this agent's.
  *
  * Env naming: every knob has a shared, agent-neutral `AGENT_*` name — the one
  * code reads, docs teach, and machine-level settings (`~/.claude/settings.json`)
@@ -27,7 +27,45 @@ import { resolve } from 'node:path';
  * agent.
  */
 
+let cachedPluginName: string | undefined;
 let cachedEnvPrefix: string | undefined;
+
+// Resolved relative to this file, never an env var: wherever this code runs
+// from (repo checkout, marketplace cache, fork) IS the plugin whose name it is.
+const MANIFEST_PATH = resolve(import.meta.dir, '..', '..', '..', '.claude-plugin', 'plugin.json');
+
+const brokenManifest = (reason: string, cause?: unknown): Error =>
+  new Error(
+    `Cannot derive this agent's env prefix: ${reason} (${MANIFEST_PATH}). Every per-agent override — ` +
+      `<AGENT>_HOME, <AGENT>_CODE_PATH, <AGENT>_DB_* — would be ignored, and the home would fall back ` +
+      `to a cwd walk-up. Fix the plugin manifest.`,
+    { cause }
+  );
+
+/**
+ * This plugin's manifest name (`agent-kevin`), read once. Throws when the
+ * manifest can't be read; only successes are cached, so a transient read
+ * failure can't poison the process.
+ */
+export const pluginName = (): string => {
+  if (cachedPluginName === undefined) {
+    cachedPluginName = readPluginName();
+  }
+  return cachedPluginName;
+};
+
+const readPluginName = (): string => {
+  let name: unknown;
+  try {
+    name = (JSON.parse(readFileSync(MANIFEST_PATH, 'utf-8')) as { name?: unknown }).name;
+  } catch (cause) {
+    throw brokenManifest('the plugin manifest is missing or malformed', cause);
+  }
+  if (typeof name !== 'string' || !name) {
+    throw brokenManifest(`the plugin manifest has no usable "name"`);
+  }
+  return name;
+};
 
 /**
  * This agent's own env-var prefix (`KEVIN_` for the `agent-kevin` plugin),
@@ -43,33 +81,14 @@ export const agentEnvPrefix = (): string => {
   return cachedEnvPrefix;
 };
 
-// Resolved relative to this file, never an env var: wherever this code runs
-// from (repo checkout, marketplace cache, fork) IS the plugin whose name it is.
 const deriveEnvPrefix = (): string => {
-  const manifestPath = resolve(import.meta.dir, '..', '..', '..', '.claude-plugin', 'plugin.json');
-  const broken = (reason: string, cause?: unknown): Error =>
-    new Error(
-      `Cannot derive this agent's env prefix: ${reason} (${manifestPath}). Every per-agent override — ` +
-        `<AGENT>_HOME, <AGENT>_CODE_PATH, <AGENT>_DB_* — would be ignored, and the home would fall back ` +
-        `to a cwd walk-up. Fix the plugin manifest.`,
-      { cause }
-    );
-  let name: unknown;
-  try {
-    name = (JSON.parse(readFileSync(manifestPath, 'utf-8')) as { name?: unknown }).name;
-  } catch (cause) {
-    throw broken('the plugin manifest is missing or malformed', cause);
-  }
-  const short =
-    typeof name === 'string'
-      ? name
-          .replace(/^agent-/, '')
-          .toUpperCase()
-          .replace(/[^A-Z0-9]+/g, '_')
-          .replace(/^_+|_+$/g, '')
-      : '';
+  const short = pluginName()
+    .replace(/^agent-/, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
   if (!short) {
-    throw broken(`the plugin manifest has no usable "name"`);
+    throw brokenManifest(`the plugin manifest has no usable "name"`);
   }
   return `${short}_`;
 };
@@ -98,25 +117,66 @@ export const resolveEnv = (key: string): string | undefined =>
 export const agentKeyName = (suffix: string): string => `${agentEnvPrefix()}${suffix}`;
 
 /**
- * Folder name of the agent's runtime data dir — THE single place it's defined.
- * `.kevin` today; a future rename (or a conflict escape via the
- * `AGENT_RUNTIME_DIR` override) happens here.
+ * Folder name of the agent's runtime data dir, shared by every agent: a home's
+ * `version.json` records which plugin owns it. Fixed, not configurable: skill
+ * text and init's secrets deny rules spell it out.
  */
-export const RUNTIME_DIR_DEFAULT = '.kevin';
+export const RUNTIME_DIR = '.state';
 
-// A bare folder name, enforced rather than documented: this value is joined onto
-// HOME to locate the deny-gated secrets store, so a `/`, `\`, or `..` in it would
-// walk the store (and every guard keyed on it) outside the home.
-const BARE_FOLDER_NAME = /^[A-Za-z0-9._-]+$/;
+/**
+ * The agent-named data dir every home used before 0.7.0. Still read, so a home
+ * keeps working between a plugin update and the upgrade that moves its folder.
+ */
+export const LEGACY_RUNTIME_DIR = '.kevin';
 
-/** The runtime data dir name in force: per-agent override, then shared, then the default. */
-export const runtimeDirName = (): string => {
-  const configured = resolveEnv('AGENT_RUNTIME_DIR');
-  if (!configured) return RUNTIME_DIR_DEFAULT;
-  if (!BARE_FOLDER_NAME.test(configured) || configured === '.' || configured === '..') {
-    throw new Error(
-      `${agentKeyName('RUNTIME_DIR')}/AGENT_RUNTIME_DIR must be a bare folder name (letters, digits, ".", "_", "-"), not a path — got "${configured}".`
-    );
+/**
+ * Files that mark a data dir as a scaffolded agent home: the upgrade baseline
+ * (`version.json`, written by init) and the compile cursor (`knowledge.json`).
+ * The bare directory is NOT the marker — best-effort runtime writers (the
+ * logger) can create the dir itself as a side effect in a tree that is not a
+ * home, and a marker that can be minted that way lets a hook firing in a
+ * foreign repo turn that repo into "the home" for every later guard. Both
+ * files are git-tracked in a brain repo, so a fresh clone still resolves.
+ */
+export const HOME_MARKER_FILES = ['version.json', 'knowledge.json'] as const;
+
+/**
+ * The plugin a data dir's `version.json` says scaffolded it, or undefined when
+ * the file is missing, unreadable, or predates the `plugin` field.
+ */
+export const recordedPlugin = (dataDir: string): string | undefined => {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(resolve(dataDir, 'version.json'), 'utf-8'));
+    return typeof parsed === 'object' && parsed !== null && 'plugin' in parsed && typeof parsed.plugin === 'string'
+      ? parsed.plugin
+      : undefined;
+  } catch {
+    return undefined;
   }
-  return configured;
 };
+
+/**
+ * True when `dataDir` carries a home marker and was scaffolded by this plugin.
+ * The shared `.state` name proves nothing, so it must record this plugin; the
+ * agent-named legacy dir may also predate the record.
+ */
+export const isOwnDataDir = (dataDir: string): boolean => {
+  if (!HOME_MARKER_FILES.some((file) => existsSync(resolve(dataDir, file)))) {
+    return false;
+  }
+  const recorded = recordedPlugin(dataDir);
+  return recorded === undefined ? basename(dataDir) === LEGACY_RUNTIME_DIR : recorded === pluginName();
+};
+
+/**
+ * `home`'s data dir when it is this agent's: `.state`, else the legacy dir of a
+ * home not yet upgraded. Undefined when `home` is not this agent's home.
+ */
+export const ownDataDir = (home: string): string | undefined =>
+  [RUNTIME_DIR, LEGACY_RUNTIME_DIR].map((name) => resolve(home, name)).find(isOwnDataDir);
+
+/**
+ * Where `home` keeps its runtime state: its own data dir, or `.state` for a home
+ * that has none yet (init writes there).
+ */
+export const dataDirOf = (home: string): string => ownDataDir(home) ?? resolve(home, RUNTIME_DIR);

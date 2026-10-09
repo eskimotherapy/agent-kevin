@@ -26,8 +26,11 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import type { ManifestEntry } from '@/context';
+import type { HistoryState } from '@/home/history';
 import { BANNER_LINES, BANNER_TAG } from '@/shared/banner';
-import { agentEnvPrefix, agentKeyName, runtimeDirName } from '@/shared/naming';
+import { daysBetween } from '@/shared/date';
+import { jsonBlock } from '@/shared/json-block';
+import { RUNTIME_DIR, agentEnvPrefix, agentKeyName } from '@/shared/naming';
 import type {
   ContextGroup,
   ProfileSection,
@@ -36,11 +39,15 @@ import type {
   RadarSession,
   ReportRef,
   RuleEntry,
+  SkillInfo,
   StaticImport,
   StatusSnapshot,
   TaskRef
 } from './collect';
+import { focusData, horizonLabel } from './focus-data';
+import { FOCUS_CSS, renderFocusLanes } from './focus-render';
 import { humanBytes, relTime, shortToolName, tildifyHome, truncate } from './format';
+import { escapeHtml, nameHue } from './html-primitives';
 
 const TEMPLATE = readFileSync(new URL('dashboard.html', import.meta.url), 'utf-8');
 
@@ -60,14 +67,6 @@ export const PAGES = [
   { id: 'system', icon: '⚙️', label: 'System' },
   { id: 'status', icon: '🩺', label: 'Status', hidden: true }
 ] as const;
-
-export const escapeHtml = (text: string): string =>
-  text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
 
 const esc = escapeHtml;
 
@@ -89,14 +88,6 @@ const mdLink = (snap: StatusSnapshot, rel: string, text: string, cls = ''): stri
 const pathLink = (path: string, cls = 'plink'): string => {
   const abs = path.startsWith('~') ? path.replace('~', homedir()) : path;
   return `<a class="${cls}" href="file://${esc(encodeURI(abs))}">${esc(tildifyHome(abs))}</a>`;
-};
-
-/** Stable hue per name (djb2 hash, full-width before the mod, so similar
- *  names land far apart) — used for project and skill badges. */
-const nameHue = (name: string): number => {
-  let hash = 5381;
-  for (const ch of name) hash = ((hash * 33) ^ (ch.codePointAt(0) ?? 0)) >>> 0;
-  return hash % 360;
 };
 
 const projectColor = (name: string): string => `hsl(${nameHue(name)}, 55%, 62%)`;
@@ -144,10 +135,29 @@ const infoTip = (text: string, end = false): string => {
   return `<span class="tip${end ? ' tip-end' : ''}" tabindex="0" role="note"><span class="tip-i" aria-hidden="true">i</span><span class="tip-text">${body}</span></span>`;
 };
 
-const stat = (num: number | string, label: string, cls = ''): string =>
-  `<div class="stat"><div class="num ${cls}">${esc(String(num))}</div><div class="lab">${esc(label)}</div></div>`;
+interface StatTile {
+  num: number | string;
+  label: string;
+  tone?: 'bad' | 'warn' | 'good' | '';
+  /** One quiet line under the label: the oldest, the next, the breakdown. */
+  caption?: string;
+  /** Where the tile leads: `page/sub`, plus `/<element id>` to scroll to the section it counts. */
+  nav?: string;
+  /** How many things it leads to, when `num` isn't that (a `done/total` pair); defaults to a numeric `num`. */
+  count?: number;
+}
 
-const statStrip = (stats: string[]): string => `<div class="statstrip">${stats.join('')}</div>`;
+/** A tile that leads to nothing (a zero) isn't a link. */
+const statTile = ({ num, label, tone = '', caption = '', nav = '', count }: StatTile): string => {
+  const link = nav && (count ?? (typeof num === 'number' ? num : 0)) > 0;
+  return `<div class="stat${tone ? ` ${tone}` : ''}${link ? ' link' : ''}"${
+    link ? ` data-nav="${esc(nav)}" role="link" tabindex="0" title="Show ${esc(label)}"` : ''
+  }><div class="top"><span class="num">${esc(String(num))}</span><span class="lab">${esc(label)}</span></div>${
+    caption ? `<div class="cap">${esc(caption)}</div>` : ''
+  }</div>`;
+};
+
+const statStrip = (tiles: StatTile[]): string => `<div class="statstrip">${tiles.map(statTile).join('')}</div>`;
 
 const flexBar = (segments: Array<{ value: number; color: string }>): string =>
   `<div class="flexbar">${segments
@@ -197,14 +207,6 @@ const plainRows = (items: string[], emptyText: string): string =>
     : hint(emptyText);
 
 // ── dates ─────────────────────────────────────────────────────────────
-
-/** Days from `fromIso` to `toIso`; both YYYY-MM-DD. NaN-safe → 0. */
-const daysBetween = (fromIso: string, toIso: string): number => {
-  const from = Date.parse(`${fromIso}T00:00:00Z`);
-  const to = Date.parse(`${toIso}T00:00:00Z`);
-  if (Number.isNaN(from) || Number.isNaN(to)) return 0;
-  return Math.round((to - from) / 86_400_000);
-};
 
 const dueLabel = (due: string, todayIso: string): { text: string; cls: string } => {
   if (!due) return { text: '', cls: '' };
@@ -257,9 +259,17 @@ const taskRow = (ref: TaskRef, snap: StatusSnapshot, options: TaskRowOptions = {
   )}">${esc(ref.priority)}</span><span class="caret" aria-hidden="true">▸</span></summary><div class="taskbody"><div class="tb-meta">${items.join('')}</div>${note}</div></details>`;
 };
 
-const taskGroup = (title: string, refs: TaskRef[], snap: StatusSnapshot, options: TaskRowOptions = {}): string =>
+const taskGroup = (
+  title: string,
+  refs: TaskRef[],
+  snap: StatusSnapshot,
+  options: TaskRowOptions = {},
+  id = ''
+): string =>
   refs.length
-    ? `<h3 class="group">${esc(title)} · ${refs.length}</h3>${refs.map((ref) => taskRow(ref, snap, options)).join('')}`
+    ? `<h3 class="group"${id ? ` id="${id}"` : ''}>${esc(title)} · ${refs.length}</h3>${refs
+        .map((ref) => taskRow(ref, snap, options))
+        .join('')}`
     : '';
 
 /** Project filter chips for the Tasks page — All + one per project present in
@@ -267,7 +277,7 @@ const taskGroup = (title: string, refs: TaskRef[], snap: StatusSnapshot, options
  *  and wires the same client filter (`data-catchips` → `data-catfilter`),
  *  matched against each row's `data-cat` (the project). Busiest projects first;
  *  hidden when there's only one project to filter between. */
-const projectFilterChips = (refs: TaskRef[]): string => {
+const projectFilterChips = (refs: readonly { project: string }[]): string => {
   const counts = refs.reduce<Record<string, number>>((acc, ref) => {
     acc[ref.project] = (acc[ref.project] ?? 0) + 1;
     return acc;
@@ -314,7 +324,7 @@ const reportRow = (report: ReportRef, snap: StatusSnapshot): string => {
 
 /** Category filter chips for the Reports page — All + one per category that
  *  actually has reports. Each carries the same colored dot the matching row
- *  chips use (briefings borrows the morning-briefing hue), so the filter reads
+ *  chips use (briefings borrows the briefing skill's hue), so the filter reads
  *  as the same vocabulary as the list. `data-catchips` wires the client filter. */
 const reportChips = (reports: ReportRef[]): string => {
   const counts = reports.reduce<Record<string, number>>((acc, report) => {
@@ -340,74 +350,112 @@ const reportChips = (reports: ReportRef[]): string => {
     .join('')}</div>`;
 };
 
-const REPORT_CATEGORY_ORDER = ['briefings', 'plans', 'radar', 'api'] as const;
+const REPORT_CATEGORY_ORDER = ['briefings', 'plans', 'radar', 'api', 'reviews'] as const;
 
 /** Dot hue per category — keyed to a representative row chip so the filter and
- *  the list share colors. Briefings uses the morning-briefing skill's hue. */
+ *  the list share colors. Briefings uses the briefing skill's hue. */
 const CATEGORY_DOT: Record<string, string> = {
-  briefings: 'morning-briefing',
+  briefings: 'briefing',
   plans: 'plans',
-  radar: 'where-am-i',
-  api: 'api-collections'
+  radar: 'focus',
+  api: 'api-collections',
+  reviews: 'engineer'
+};
+
+// ── focus (Today) ─────────────────────────────────────────────────────
+
+/** Today → Focus: the focus page's own lanes, restyled under `.focusview`, with the project chips. */
+const focusTab = (snap: StatusSnapshot): string => {
+  const { focus } = snap;
+  const tasks = [
+    ...focus.lanes.today,
+    ...focus.lanes.carried,
+    ...focus.dueUnplanned,
+    ...focus.lanes.week,
+    ...focus.lanes.month,
+    ...focus.lanes.later,
+    ...focus.unplanned
+  ];
+  return `<div data-filterbox>${filterInput('filter focus…')}${projectFilterChips(tasks)}<div class="focusview"><div class="lanes">${renderFocusLanes(focus)}</div></div></div>`;
+};
+
+/** Today's header: the day as focus sees it, each tile opening the Focus tab. */
+const focusStats = (snap: StatusSnapshot): string => {
+  const { focus } = snap;
+  const weekTotal = focus.planned.week.open.length + focus.planned.week.done.length;
+  const slipped = focus.roadmap.milestones.filter((milestone) => milestone.state === 'slipped').length;
+  const gaps = focus.roadmap.milestones.filter((milestone) => milestone.gap).length;
+  const waiting = focus.snapshot?.groups.reduce((total, group) => total + group.items.length, 0) ?? 0;
+  const oldest = focus.lanes.carried.map((task) => task.horizon).sort()[0];
+  const earliestDue = focus.dueUnplanned.map((task) => task.due).sort()[0];
+  const nav = (section: string) => `today/focus/focus-${section}`;
+  return statStrip([
+    {
+      num: `${focus.lanes.today.length}/3`,
+      count: focus.lanes.today.length + focus.done.today.length,
+      label: 'today',
+      tone: focus.lanes.today.length ? 'good' : 'warn',
+      caption: focus.done.today.length
+        ? `${focus.done.today.length} done`
+        : focus.lanes.today.length
+          ? 'planned'
+          : 'not planned yet',
+      nav: nav('today')
+    },
+    {
+      num: focus.lanes.carried.length,
+      label: 'carried over',
+      tone: focus.lanes.carried.length ? 'warn' : '',
+      caption: oldest ? `oldest from ${horizonLabel(oldest)}` : 'none',
+      nav: nav('carried')
+    },
+    {
+      num: focus.dueUnplanned.length,
+      label: 'due, not planned',
+      tone: focus.dueUnplanned.length ? 'bad' : '',
+      caption: earliestDue ? dueLabel(earliestDue, focus.today).text : 'none',
+      nav: nav('due')
+    },
+    {
+      num: `${focus.planned.week.done.length}/${weekTotal}`,
+      count: weekTotal,
+      label: 'this week',
+      caption: `${focus.weekGoals.length} goal${focus.weekGoals.length === 1 ? '' : 's'}`,
+      nav: nav('week')
+    },
+    {
+      num: focus.roadmap.milestones.length,
+      label: 'milestones',
+      tone: slipped ? 'warn' : '',
+      caption: slipped ? `${slipped} slipped` : gaps ? `${gaps} with no task` : 'all moving',
+      nav: nav('roadmap')
+    },
+    {
+      num: focus.snapshot ? waiting : '—',
+      label: 'waiting on you',
+      tone: waiting ? 'warn' : '',
+      caption: focus.queuePulled ? `pulled ${focus.queuePulled.day || focus.queuePulled.time}` : 'not pulled yet',
+      nav: nav('queue')
+    }
+  ]);
 };
 
 const pageToday = (snap: StatusSnapshot): string => {
-  const { tasks, runtime, compile, knowledge, goals } = snap;
+  const { tasks, runtime, goals } = snap;
   const today = runtime.isoDate;
   const hour = parseInt(runtime.time.slice(0, 2), 10) || 0;
   const part = hour < 12 ? 'morning' : hour < 18 ? 'afternoon' : 'evening';
   const name = snap.operator.name ? `, ${esc(snap.operator.name)}` : '';
 
-  const dueToday = tasks.queue.filter((ref) => ref.due === today && ref.status !== 'blocked');
-  // Blocked tasks live in "Waiting on" — keep them out of the due lists.
-  const dueWeek = tasks.queue.filter((ref) => {
-    if (!ref.due || ref.status === 'blocked') return false;
-    const days = daysBetween(today, ref.due);
-    return days > 0 && days <= 7;
-  });
-  const overdueIds = new Set(tasks.overdueList.map((ref) => ref.id));
-  const active = tasks.activeList.filter((ref) => !overdueIds.has(ref.id) && ref.due !== today);
-  const blocked = tasks.queue.filter((ref) => ref.status === 'blocked' && ref.blockedBy);
-
-  const stats = statStrip([
-    stat(tasks.overdueList.length, 'overdue', tasks.overdueList.length ? 'bad' : ''),
-    stat(dueToday.length, 'due today', dueToday.length ? 'warn' : ''),
-    stat(tasks.active, 'in flight', tasks.active ? 'good' : ''),
-    stat(dueWeek.length, 'due this week'),
-    stat(compile.pending, 'pending compile', compile.pending ? 'warn' : ''),
-    stat(knowledge.inboxItems, 'inbox items')
-  ]);
-
-  const goalCard = (icon: string, label: string, lines: string[]): string =>
+  const goalCard = (icon: string, label: string, empty: string, lines: string[]): string =>
     `<div class="goalcard"><h3 class="group"><span class="gicon">${icon}</span>${esc(label)}</h3>${
-      lines.length
-        ? `<ul class="plain">${lines.map((line) => `<li>${esc(line)}</li>`).join('')}</ul>`
-        : hint(`No ${label.toLowerCase()} goals set yet, run the ${label.toLowerCase()}-goals skill.`)
+      lines.length ? `<ul class="plain">${lines.map((line) => `<li>${esc(line)}</li>`).join('')}</ul>` : hint(empty)
     }</div>`;
   const goalsBody =
-    goalCard('🗓', 'Weekly', goals.weekly) +
-    goalCard('🎯', 'Monthly', goals.monthly) +
-    goalCard('🧭', 'Yearly', goals.yearly);
-
-  const focus =
-    [
-      taskGroup('⏰ Overdue', tasks.overdueList, snap),
-      taskGroup('📅 Due today', dueToday, snap),
-      taskGroup('🚀 In flight', active, snap)
-    ].join('') || hint('Nothing due, nothing overdue, nothing in flight. Clear runway.');
-
-  const waiting = blocked.length
-    ? table(
-        [],
-        blocked
-          .slice(0, 8)
-          .map((ref) => [
-            `<span class="nowrap">${mdLink(snap, ref.path, ref.id)}</span>`,
-            `<span class="dim">${esc(truncate(ref.blockedBy, 110))}</span>`,
-            projChip(ref.project)
-          ])
-      )
-    : hint('Nothing explicitly waiting on anyone.');
+    goalCard('☀️', 'Today', 'No goals set for today, run goals day.', goals.daily) +
+    goalCard('🗓', 'Weekly', 'No weekly goals set yet, run goals week.', goals.weekly) +
+    goalCard('🎯', 'Monthly', 'No monthly goals set yet, run goals month.', goals.monthly) +
+    goalCard('🧭', 'Yearly', 'No yearly goals set yet, run goals year.', goals.yearly);
 
   // The grounding feed covers the last ~24h so it survives midnight: sessions
   // and tasks carry date-only stamps (today + yesterday); reports have times
@@ -455,16 +503,6 @@ const pageToday = (snap: StatusSnapshot): string => {
         ].join('')
       : hint('Nothing yet today — it all lands here as you work.');
 
-  const plan = [
-    section('Focus', '', focus),
-    section(
-      'Next 7 days',
-      `${dueWeek.length} due`,
-      dueWeek.length ? dueWeek.map((ref) => taskRow(ref, snap)).join('') : hint('Nothing due this week.')
-    ),
-    section('Waiting on', `${tasks.blocked} blocked`, waiting)
-  ].join('');
-
   // Headlines harvested from recent briefings, grouped by briefing day.
   const newsByDate = new Map<string, typeof snap.news>();
   for (const item of snap.news) {
@@ -491,9 +529,9 @@ const pageToday = (snap: StatusSnapshot): string => {
     'today',
     `Good ${part}${name} <span class="accent">✨</span>`,
     `${snap.runtime.date} · here's where everything stands.`,
-    stats +
+    focusStats(snap) +
       subTabs([
-        { id: 'plan', label: 'Plan', body: plan },
+        { id: 'focus', label: 'Focus', body: focusTab(snap) },
         { id: 'activity', label: `Ongoing · ${activityCount}`, body: activity },
         { id: 'goals', label: 'Goals', body: section('Goals', 'from projects/TASKS.md', goalsBody) },
         {
@@ -530,21 +568,23 @@ const projectCard = (load: ProjectLoad, snap: StatusSnapshot): string => {
     .join('<span class="dim"> · </span>');
   // Through the opener app like every other link on the card: a relative
   // in-frame href is swallowed by Obsidian's HTML viewer.
-  const roadmapRow = load.roadmap
-    ? `<div class="row" data-row><span style="flex:none">🧭</span><span class="grow">${mdLink(snap, load.roadmap, 'Project roadmap')}</span></div>`
-    : '';
+  const pageRow = (path: string, icon: string, label: string): string =>
+    path
+      ? `<div class="row" data-row><span style="flex:none">${icon}</span><span class="grow">${mdLink(snap, path, label)}</span></div>`
+      : '';
+  const pageRows = pageRow(load.roadmap, '🧭', 'Project roadmap') + pageRow(load.focus, '🎯', 'Project focus');
   return `<details class="projcard" data-row><summary>
 <div class="proj-head"><span class="proj-dot" style="background:${color}"></span><span class="proj-name">${esc(load.project)}</span><span class="proj-counts">${counts || '<span class="dim">quiet</span>'}</span><span class="dim proj-meta">updated ${esc(relTime(load.updatedAt ? `${load.updatedAt}T00:00:00` : null))}</span></div>
 ${load.description ? `<div class="proj-desc">${esc(truncate(load.description, 160))}</div>` : ''}
 <div class="proj-progress"><span class="dim nowrap">☑ ${finished} / ${denominator}</span><div class="track"><span style="width:${pct}%;background:${color}"></span></div><span class="dim nowrap">${pct}%</span></div>
-</summary><div class="proj-tasks">${roadmapRow}${taskRows}</div></details>`;
+</summary><div class="proj-tasks">${pageRows}${taskRows}</div></details>`;
 };
 
 const pageTasks = (snap: StatusSnapshot): string => {
   const { tasks } = snap;
   const today = snap.runtime.isoDate;
 
-  const horizon = (ref: TaskRef): string => {
+  const dueBucket = (ref: TaskRef): string => {
     if (!ref.due) return 'someday';
     const days = daysBetween(today, ref.due);
     if (days < 0) return 'overdue';
@@ -554,16 +594,24 @@ const pageTasks = (snap: StatusSnapshot): string => {
     return 'later';
   };
   const groups = new Map<string, TaskRef[]>();
-  for (const ref of tasks.queue) {
-    const key = horizon(ref);
+  // In-flight tasks lead the agenda and carry their own due label, so each task appears once.
+  for (const ref of tasks.queue.filter((item) => item.status !== 'active')) {
+    const key = dueBucket(ref);
     groups.set(key, [...(groups.get(key) ?? []), ref]);
   }
   const agenda = `<div data-filterbox>${filterInput('filter tasks…')}${projectFilterChips(tasks.queue)}${[
-    taskGroup('⏰ Overdue', groups.get('overdue') ?? [], snap),
-    taskGroup('📅 Today', groups.get('today') ?? [], snap),
-    taskGroup('🗓 This week', groups.get('week') ?? [], snap),
-    taskGroup('📆 This month', groups.get('month') ?? [], snap),
-    taskGroup('🔭 Later', groups.get('later') ?? [], snap),
+    taskGroup(
+      '▶ In flight',
+      [...tasks.activeList].sort((left, right) => (left.due || '9999').localeCompare(right.due || '9999')),
+      snap,
+      {},
+      'agenda-active'
+    ),
+    taskGroup('⏰ Overdue', groups.get('overdue') ?? [], snap, {}, 'agenda-overdue'),
+    taskGroup('📅 Due today', groups.get('today') ?? [], snap, {}, 'agenda-today'),
+    taskGroup('🗓 Due this week', groups.get('week') ?? [], snap, {}, 'agenda-week'),
+    taskGroup('📆 Due this month', groups.get('month') ?? [], snap),
+    taskGroup('🔭 Due later', groups.get('later') ?? [], snap),
     taskGroup('♾ No due date', groups.get('someday') ?? [], snap)
   ].join('')}</div>`;
 
@@ -579,24 +627,106 @@ const pageTasks = (snap: StatusSnapshot): string => {
       ref.blockedBy || `depends on ${ref.dependsOn.join(', ') || '?'}`
     )}</span>${projChip(ref.project)}</div>`;
   const attentionBody =
-    (blocked.length ? `<h3 class="group">⛔ Blocked · ${blocked.length}</h3>${blocked.map(blockedRow).join('')}` : '') +
+    (blocked.length
+      ? `<h3 class="group" id="attention-blocked">⛔ Blocked · ${blocked.length}</h3>${blocked.map(blockedRow).join('')}`
+      : '') +
     (tasks.staleList.length
-      ? `<h3 class="group">🍂 Going stale · ${tasks.stale}</h3>${tasks.staleList.map((ref) => taskRow(ref, snap)).join('')}`
+      ? `<h3 class="group" id="attention-stale">🍂 Going stale · ${tasks.stale}</h3>${tasks.staleList.map((ref) => taskRow(ref, snap)).join('')}`
       : '');
   const attention = `<div data-filterbox>${filterInput('filter tasks…')}${projectFilterChips([
     ...blocked,
     ...tasks.staleList
   ])}${attentionBody || hint('Nothing blocked, nothing going stale. All clear.')}</div>`;
 
+  // Counted from the agenda's own buckets, so a tile's number is what its group lists
+  // plus the in-flight tasks that share its deadline.
+  const due = (key: string) => ({
+    listed: groups.get(key)?.length ?? 0,
+    active: tasks.activeList.filter((ref) => dueBucket(ref) === key).length
+  });
+  const inFlight = (count: number) => (count ? `${count} in flight` : '');
+  // A deadline whose tasks are all in flight has no group of its own; its tile lands on In flight.
+  const lands = (bucket: { listed: number; active: number }, id: string) =>
+    `tasks/agenda/${!bucket.listed && bucket.active ? 'agenda-active' : id}`;
+  const overdue = due('overdue');
+  const dueToday = due('today');
+  const dueWeek = due('week');
+  const oldestOverdue = tasks.overdueList.map((ref) => ref.due).sort()[0];
+  const stats = statStrip([
+    {
+      num: overdue.listed + overdue.active,
+      label: 'overdue',
+      tone: overdue.listed + overdue.active ? 'bad' : 'good',
+      caption: oldestOverdue ? `oldest ${dueLabel(oldestOverdue, today).text}` : 'none',
+      nav: lands(overdue, 'agenda-overdue')
+    },
+    {
+      num: dueToday.listed + dueToday.active,
+      label: 'due today',
+      tone: dueToday.listed + dueToday.active ? 'warn' : '',
+      caption: inFlight(dueToday.active),
+      nav: lands(dueToday, 'agenda-today')
+    },
+    {
+      num: dueWeek.listed + dueWeek.active,
+      label: 'due this week',
+      caption: inFlight(dueWeek.active) || 'next 7 days',
+      nav: lands(dueWeek, 'agenda-week')
+    },
+    {
+      num: tasks.activeList.length,
+      label: 'in flight',
+      tone: tasks.activeList.length ? 'good' : '',
+      nav: 'tasks/agenda/agenda-active'
+    },
+    {
+      num: blocked.length,
+      label: 'blocked',
+      tone: blocked.length ? 'bad' : '',
+      nav: 'tasks/attention/attention-blocked'
+    },
+    {
+      num: tasks.stale,
+      label: 'going stale',
+      tone: tasks.stale ? 'warn' : '',
+      caption: 'no update in 7d',
+      nav: 'tasks/attention/attention-stale'
+    }
+  ]);
+
   return page(
     'tasks',
     'Tasks',
-    `${tasks.queue.length} open tasks across ${tasks.projects} projects.`,
-    subTabs([
-      { id: 'agenda', label: 'Agenda', body: agenda },
-      { id: 'attention', label: `Needs attention · ${blocked.length + tasks.stale}`, body: attention }
-    ])
+    `${tasks.queue.length} open tasks across ${tasks.projects} projects, by deadline.`,
+    stats +
+      subTabs([
+        { id: 'agenda', label: 'Agenda', body: agenda },
+        { id: 'attention', label: `Needs attention · ${blocked.length + tasks.stale}`, body: attention }
+      ])
   );
+};
+
+const projectStats = (snap: StatusSnapshot): string => {
+  const loads = snap.tasks.byProject;
+  const weekAgo = new Date(Date.parse(`${snap.runtime.isoDate}T00:00:00Z`) - 7 * 86_400_000).toISOString().slice(0, 10);
+  const moving = loads.filter((load) => load.updatedAt >= weekAgo).length;
+  const quiet = loads.filter((load) => load.total === 0).length;
+  const stuck = loads.filter((load) => load.blocked > 0).length;
+  const done = loads.reduce((total, load) => total + load.done, 0);
+  const all = loads.reduce((total, load) => total + load.total + load.done, 0);
+  return statStrip([
+    { num: loads.length, label: 'projects', caption: `${loads.length - quiet} with live tasks` },
+    { num: moving, label: 'moving', tone: moving ? 'good' : '', caption: 'updated in 7 days' },
+    {
+      num: stuck,
+      label: 'with blockers',
+      tone: stuck ? 'bad' : '',
+      caption: 'a blocked task',
+      nav: 'tasks/attention/attention-blocked'
+    },
+    { num: quiet, label: 'quiet', caption: 'no live tasks' },
+    { num: all ? `${Math.round((done / all) * 100)}%` : '—', label: 'done overall', caption: `${done} of ${all} tasks` }
+  ]);
 };
 
 const pageProjects = (snap: StatusSnapshot): string =>
@@ -604,7 +734,7 @@ const pageProjects = (snap: StatusSnapshot): string =>
     'projects',
     'Projects',
     `${snap.tasks.byProject.length} projects — click one to see its tasks.`,
-    `<div data-filterbox>${filterInput('filter projects…')}${snap.tasks.byProject
+    `${projectStats(snap)}<div data-filterbox>${filterInput('filter projects…')}${snap.tasks.byProject
       .map((load) => projectCard(load, snap))
       .join('')}</div>`
   );
@@ -625,6 +755,33 @@ const resumedChip = (sessionRef: StatusSnapshot['sessions'][number]): string =>
   sessionRef.firstSeen && sessionRef.firstSeen !== sessionRef.lastSeen
     ? `<span class="chip" title="resumed session — started ${esc(sessionRef.firstSeen)}">↩ since ${esc(sessionRef.firstSeen)}</span>`
     : '';
+
+const sessionStats = (snap: StatusSnapshot): string => {
+  const today = snap.runtime.isoDate;
+  const weekAgo = new Date(Date.parse(`${today}T00:00:00Z`) - 7 * 86_400_000).toISOString().slice(0, 10);
+  const conversations = snap.sessions.filter((sessionRef) => !sessionRef.isCommand);
+  const todayCount = conversations.filter((sessionRef) => sessionRef.lastSeen === today).length;
+  const weekCount = conversations.filter((sessionRef) => sessionRef.lastSeen >= weekAgo).length;
+  const resumed = conversations.filter(
+    (sessionRef) => sessionRef.firstSeen < sessionRef.lastSeen && sessionRef.lastSeen >= weekAgo
+  ).length;
+  const radar = snap.radarLatest;
+  return statStrip([
+    { num: todayCount, label: 'sessions today', tone: todayCount ? 'good' : '', nav: 'sessions/history' },
+    {
+      num: weekCount,
+      label: 'last 7 days',
+      caption: resumed ? `${resumed} resumed` : 'none resumed',
+      nav: 'sessions/history'
+    },
+    {
+      num: radar ? radar.sessions.length : '—',
+      label: 'on the radar',
+      caption: radar ? `as of ${radar.date === today ? radar.time : `${radar.date} ${radar.time}`}` : 'no radar yet',
+      nav: 'sessions/radar/sessions-radar'
+    }
+  ]);
+};
 
 const pageSessions = (snap: StatusSnapshot): string => {
   const week = snap.knowledge.sessionsWeek;
@@ -670,7 +827,8 @@ const pageSessions = (snap: StatusSnapshot): string => {
     'sessions',
     'Sessions',
     `What you and ${snap.persona.name} worked on, captured automatically.`,
-    section('Volume', 'last 7 days', volume) +
+    sessionStats(snap) +
+      section('Volume', 'last 7 days', volume) +
       subTabs([
         { id: 'radar', label: '🛰️ Recent', body: radarTab(snap) },
         { id: 'history', label: '🕘 History', body: recent },
@@ -706,7 +864,7 @@ const locationsTab = (snap: StatusSnapshot): string => {
     : hint('No working directories captured yet.');
 };
 
-/** Recent (radar) tab — the latest where-am-i digest rendered inline, plus a
+/** Recent (radar) tab — the latest radar digest rendered inline, plus a
  *  pointer to earlier radars in the Reports log. The digest groups sessions
  *  into cards (title + time-ago, summary, resume badge); `.radar-md` styles the
  *  rendered markdown to match. */
@@ -714,7 +872,7 @@ const radarTab = (snap: StatusSnapshot): string => {
   const latest: RadarLatest | null = snap.radarLatest;
   const plugin = snap.runtime.pluginName;
   if (!latest) {
-    return hint(`No radar captured yet — run /${plugin}:where-am-i (or a sync) to snapshot your sessions.`);
+    return hint(`No radar captured yet — run /${plugin}:focus where-am-i (or a sync) to snapshot your sessions.`);
   }
   const radarCount = snap.reports.filter((report) => report.category === 'radar').length;
   // Footer below the divider: the digest's stats line, then the radar-count note.
@@ -731,7 +889,7 @@ const radarTab = (snap: StatusSnapshot): string => {
   // Filter input sits outside `.section` so it gets the same top spacing as the
   // History tab's filterbox; `.flush` tightens the section's top margin to 8px
   // so the gap below the bar matches History's first heading too.
-  return `<div data-filterbox>${filterInput('filter sessions…')}<div class="section flush"><h2>Latest radar<i></i>${meta}</h2><div class="radar-md">${latest.html}</div></div></div>${more}`;
+  return `<div data-filterbox>${filterInput('filter sessions…')}<div class="section flush" id="sessions-radar"><h2>Latest radar<i></i>${meta}</h2><div class="radar-md">${latest.html}</div></div></div>${more}`;
 };
 
 const pageBrain = (snap: StatusSnapshot): string => {
@@ -820,7 +978,7 @@ const pageBrain = (snap: StatusSnapshot): string => {
               ['errors', `<span class="${lint.errors ? 'bad' : 'dim'}">${lint.errors}</span>`],
               ['warnings', `<span class="${lint.warnings ? 'warn' : 'dim'}">${lint.warnings}</span>`],
               ['suggestions', `<span class="dim">${lint.suggestions}</span>`],
-              ['report', mdLink(snap, `${runtimeDirName()}/lint.md`, 'open lint.md')]
+              ['report', mdLink(snap, `${RUNTIME_DIR}/lint.md`, 'open lint.md')]
             ]
           )
         ),
@@ -843,18 +1001,48 @@ const pageBrain = (snap: StatusSnapshot): string => {
     'brain',
     'Brain',
     `${snap.persona.name}'s living memory of your world — compiled from every session.`,
-    subTabs([
-      { id: 'context', label: 'Context', body: buildContextBody(snap) },
-      { id: 'memory', label: 'Memory', body: memory },
-      { id: 'threads', label: 'Threads', body: threads },
+    statStrip([
       {
-        id: 'concepts',
-        label: `Concepts · ${knowledge.concepts}`,
-        body: `<div data-filterbox>${filterInput('filter concepts…')}${concepts}</div>`
+        num: compile.pending,
+        label: 'pending compile',
+        tone: compile.pending ? 'warn' : 'good',
+        caption: `last compiled ${relTime(compile.lastCompiled)}`,
+        nav: 'brain/pipeline'
       },
-      { id: 'pipeline', label: 'Pipeline', body: pipeline },
-      { id: 'lint', label: `Lint · ${lint.errors + lint.warnings + lint.suggestions}`, body: lintBody }
-    ])
+      {
+        num: knowledge.inboxItems,
+        label: 'inbox items',
+        tone: knowledge.inboxItems ? 'warn' : '',
+        caption: 'waiting to compile',
+        nav: 'brain/pipeline'
+      },
+      {
+        num: lint.present ? lint.errors + lint.warnings : '—',
+        label: 'lint issues',
+        tone: !lint.present ? '' : lint.errors ? 'bad' : lint.warnings ? 'warn' : 'good',
+        caption: lint.present ? `${lint.errors} errors · ${lint.warnings} warnings` : 'not run yet',
+        nav: 'brain/lint'
+      },
+      {
+        num: knowledge.concepts,
+        label: 'concepts',
+        caption: `${knowledge.learnings} learnings`,
+        nav: 'brain/concepts'
+      },
+      { num: knowledge.activeThreads, label: 'active threads', nav: 'brain/threads' }
+    ]) +
+      subTabs([
+        { id: 'context', label: 'Context', body: buildContextBody(snap) },
+        { id: 'memory', label: 'Memory', body: memory },
+        { id: 'threads', label: 'Threads', body: threads },
+        {
+          id: 'concepts',
+          label: `Concepts · ${knowledge.concepts}`,
+          body: `<div data-filterbox>${filterInput('filter concepts…')}${concepts}</div>`
+        },
+        { id: 'pipeline', label: 'Pipeline', body: pipeline },
+        { id: 'lint', label: `Lint · ${lint.errors + lint.warnings + lint.suggestions}`, body: lintBody }
+      ])
   );
 };
 
@@ -885,14 +1073,13 @@ const pageReports = (snap: StatusSnapshot): string => {
 
 // ── scheduler ─────────────────────────────────────────────────────────
 // Placeholder reminder of the recurring routines and when to run them. Every
-// job is manual today — lo-046 will fire them in-session against the
-// subscription bucket. `nextDate` returns the next calendar date the cadence
+// job is manual today. `nextDate` returns the next calendar date the cadence
 // lands on; `resolveNextRun` rolls it forward when today's slot has passed.
 
 interface ScheduledJob {
   label: string;
-  /** Plugin skill invoked, e.g. `sync` → `/<plugin>:sync`. */
-  skill: string;
+  /** Command after the plugin prefix, e.g. `goals month` → `/<plugin>:goals month`. */
+  invoke: string;
   /** Human cadence shown in the When column. */
   when: string;
   /** Target time of day (HH:MM), used both for display and slot-passed checks. */
@@ -927,32 +1114,32 @@ const nextQuarterStart = (iso: string): string => {
 };
 
 const SCHEDULE: ScheduledJob[] = [
-  { label: 'Sync (morning)', skill: 'sync', when: 'Daily', anchor: '07:00', nextDate: (iso) => iso },
-  { label: 'Sync (evening)', skill: 'sync', when: 'Daily', anchor: '19:00', nextDate: (iso) => iso },
+  { label: 'Sync (morning)', invoke: 'sync', when: 'Daily', anchor: '07:00', nextDate: (iso) => iso },
+  { label: 'Sync (evening)', invoke: 'sync', when: 'Daily', anchor: '19:00', nextDate: (iso) => iso },
   {
     label: 'Weekly goals',
-    skill: 'weekly-goals',
+    invoke: 'goals week interview',
     when: 'Mondays',
     anchor: '08:00',
     nextDate: (iso) => nextWeekday(iso, 1)
   },
   {
     label: 'Monthly goals',
-    skill: 'monthly-goals',
+    invoke: 'goals month',
     when: '1st of month',
     anchor: '08:00',
     nextDate: (iso) => nextMonthlyDay(iso, 1)
   },
   {
     label: 'Yearly goals',
-    skill: 'yearly-goals',
+    invoke: 'goals year',
     when: 'Quarterly · Jan/Apr/Jul/Oct 1',
     anchor: '08:00',
     nextDate: nextQuarterStart
   },
   {
     label: 'Self-review',
-    skill: 'self-review',
+    invoke: 'self-review',
     when: '15th of month',
     anchor: '08:00',
     nextDate: (iso) => nextMonthlyDay(iso, 15)
@@ -986,7 +1173,7 @@ const pageScheduler = (snap: StatusSnapshot): string => {
 <div class="sched-head"><span class="sched-name">${esc(job.label)}</span><span class="chip manual">manual</span></div>
 <div class="sched-when dim">${esc(job.when)} · ${esc(job.anchor)}</div>
 <div class="sched-next"><span class="dim">next</span> ${esc(prettyDate(next))} <span class="dim">${esc(rel)}</span></div>
-<div class="sched-invoke good">/${esc(plugin)}:${esc(job.skill)}</div>
+<div class="sched-invoke good">/${esc(plugin)}:${esc(job.invoke)}</div>
 </div>`;
   }).join('');
 
@@ -1007,12 +1194,12 @@ const cheatsheet = (plugin: string): Array<{ when: string; say: string; what: st
   },
   {
     when: 'Between sessions',
-    say: `/${plugin}:quick-pulse`,
+    say: `/${plugin}:briefing pulse`,
     what: 'A fast status check without the heavy maintenance pass.'
   },
   {
     when: 'Feeling lost',
-    say: `/${plugin}:where-am-i`,
+    say: `/${plugin}:focus where-am-i`,
     what: 'Radar of your recent sessions — what each was about, where it left off, how to resume it.'
   },
   {
@@ -1022,18 +1209,18 @@ const cheatsheet = (plugin: string): Array<{ when: string; say: string; what: st
   },
   {
     when: '1st of the month',
-    say: `/${plugin}:monthly-goals`,
-    what: 'Set the month’s themes and big rocks (weekly-goals does the same per week).'
+    say: `/${plugin}:goals month`,
+    what: 'Set the month’s themes and big rocks (`goals week` does the same per week, `goals day` for today).'
   },
   {
     when: 'Quarterly',
-    say: `/${plugin}:yearly-goals`,
+    say: `/${plugin}:goals year`,
     what: 'Plan the year ahead quarter by quarter — run mid-year it shapes the remaining quarters; run in Q4 it drafts next year from Q1.'
   },
   {
     when: 'Once a month',
     say: `/${plugin}:self-review`,
-    what: 'The agent reviews its own behavior against your feedback and proposes improvements.'
+    what: 'Sync asks when it is due. Cleans up stale tasks, quiet projects, outdated memory and articles with you, then turns your feedback into better rules.'
   },
   {
     when: 'Save anything',
@@ -1041,9 +1228,19 @@ const cheatsheet = (plugin: string): Array<{ when: string; say: string; what: st
     what: 'Drops it into the inbox; the next compile absorbs it into the wiki.'
   },
   {
+    when: 'Jot something down',
+    say: '/capture <text>',
+    what: 'Saved to the inbox at once, with no reply to wait for (Claude Code; `/lesson <text>` does the same for a correction).'
+  },
+  {
     when: 'File work',
     say: '“create a task in <project>: …”',
     what: 'New task file with id, priority, and due date; shows up here and in TASKS.md.'
+  },
+  {
+    when: 'Taxes and receipts',
+    say: `/${plugin}:tax <what’s due | receipt | close | help>`,
+    what: 'Tax deadlines as dated tasks, receipts filed to the ledger, monthly close for the accountant; nothing is filed or paid without you.'
   },
   { when: 'Grab a page', say: '“screenshot https://…”', what: 'Headless-browser PNG into reports/captures/.' },
   {
@@ -1057,6 +1254,21 @@ const cheatsheet = (plugin: string): Array<{ when: string; say: string; what: st
     what: 'Web research with sources, persisted as a report you can reread.'
   },
   {
+    when: 'Reviewing a PR',
+    say: `/${plugin}:engineer review <number>`,
+    what: 'Verified findings with paste-ready comments for a teammate’s PR; `engineer replies <number>` drafts replies and uncommitted fixes for your own. Reports land in reports/reviews/.'
+  },
+  {
+    when: 'Presenting or recording your own PR',
+    say: `/${plugin}:engineer walkthrough <number>`,
+    what: 'Standup script, diff tour in scroll order, the questions reviewers will ask with receipts, and a scene-by-scene recording runbook for your PR. Lands in reports/reviews/.'
+  },
+  {
+    when: 'Second model’s pass on your work',
+    say: `/${plugin}:adversarial-review`,
+    what: 'Writes the brief another model reviews from (a PR, a branch, an uncommitted tree, or a plan), then verifies its findings, fixes the real ones, and refreshes the brief; one dossier in reports/reviews/ for every round.'
+  },
+  {
     when: 'Refresh this page',
     say: `/${plugin}:dashboard`,
     what: 'Regenerates this dashboard (and TASKS.md) from current state.'
@@ -1066,15 +1278,58 @@ const cheatsheet = (plugin: string): Array<{ when: string; say: string; what: st
 // Per-event explanations for the Reflexes tab — these hooks are how the agent
 // persists across sessions, so each one is worth spelling out.
 const reflexTips = (agent: string): Record<string, string> => ({
-  SessionStart: `Fires when a session starts. Injects today’s date (with the Hijri date), the tail of your last session, today’s reports, and recent git activity — so ${agent} wakes up with continuity instead of a blank slate.`,
+  SessionStart: `Fires when a session starts. Injects today’s date, the tail of your last session, today’s reports, and recent git activity — so ${agent} wakes up with continuity instead of a blank slate.`,
   SessionEnd:
     'Fires when a session ends. Captures the full transcript to `knowledge/raw/sessions/YYYY-MM-DD.md`. This is how every session is saved — later compiled into long-term memory.',
   PreCompact:
     'Fires just before Claude Code compacts (summarises) a long conversation. Captures the session up to that point so the part being compressed away is still preserved on disk.'
 });
 
+/** A router skill's playbooks as chips under its tile. */
+const playbookChips = (skill: SkillInfo): string =>
+  skill.playbooks.length
+    ? `<div class="tplays">${skill.playbooks
+        .map((name) => `<span class="chip">${esc(name)}</span>`)
+        .join('')}</div>`
+    : '';
+
+/** Whether the mods module is known to load here, from the stamp the notices row leaves at session start. */
+const modsEvidence = (mods: StatusSnapshot['mods'], version: string): string => {
+  if (mods.lastSeen === null) {
+    return 'Not seen loading on this machine yet.';
+  }
+  return mods.lastSeen.version === version
+    ? `Loaded on this machine, last on ${mods.lastSeen.date} (v${version}).`
+    : `Last loaded on ${mods.lastSeen.date} on v${mods.lastSeen.version}, not yet on v${version}.`;
+};
+
+const modTiles = (snap: StatusSnapshot): string => {
+  const { mods } = snap;
+  const tiles = mods.features
+    .map((feature) => {
+      const chips = [
+        ...feature.commands.map((command) =>
+          `<span class="chip" title="${esc(command.description)}">/${esc(command.name)}${
+            command.argumentHint ? ` ${esc(command.argumentHint)}` : ''
+          }</span>`
+        ),
+        ...feature.tools.map((tool) => `<span class="chip" title="a tool the mod gives the session">${esc(tool)}</span>`)
+      ];
+      return `<div class="tile" data-row><div class="tname"><span class="good">${esc(feature.title)}</span></div><div class="tdesc">${esc(
+        feature.summary
+      )}</div><div class="tdesc dim">${esc(feature.where)}</div>${chips.length ? `<div class="tplays">${chips.join('')}</div>` : ''}</div>`;
+    })
+    .join('');
+  return `${hint(
+    `In-process hooks for interactive Claude Code ${mods.floor} or newer. Codex and claude -p run without them: the CLI covers the commands and the session banner carries the notices. ${modsEvidence(
+      mods,
+      snap.runtime.version
+    )}`
+  )}<div class="tiles">${tiles}</div>`;
+};
+
 const pageCapabilities = (snap: StatusSnapshot): string => {
-  const { skills, mcp, hooks } = snap;
+  const { skills, mcp, hooks, mods } = snap;
 
   const cheatRows = `<div data-filterbox>${filterInput('filter recipes…')}${table(
     ['when', 'say', 'what happens'],
@@ -1098,12 +1353,13 @@ const pageCapabilities = (snap: StatusSnapshot): string => {
           false
         )}${skillChip('manual', 'Manual', skills.details.length - autoCount, false)}</div>`
       : '';
+  const playbookCount = skills.details.reduce((sum, skill) => sum + skill.playbooks.length, 0);
   const skillTiles = `<div data-filterbox>${filterInput('filter skills…')}${skillChips}<div class="tiles">${skills.details
     .map(
       (skill) =>
         `<div class="tile" data-row data-cat="${skill.auto ? 'auto' : 'manual'}"><div class="tname"><span class="good">/${esc(snap.runtime.pluginName)}:${esc(skill.name)}</span>${
           skill.custom ? ' <span class="chip">custom</span>' : ''
-        }${skill.auto ? ' <span class="chip auto" title="the model may invoke this on its own">auto</span>' : ''}</div><div class="tdesc">${esc(skill.description || '—')}</div></div>`
+        }${skill.auto ? ' <span class="chip auto" title="the model may invoke this on its own">auto</span>' : ''}</div><div class="tdesc">${esc(skill.description || '—')}</div>${playbookChips(skill)}</div>`
     )
     .join('')}</div></div>`;
 
@@ -1164,9 +1420,14 @@ const pageCapabilities = (snap: StatusSnapshot): string => {
     `Everything you can ask ${snap.persona.name} to do — skills by name, tools under the hood.`,
     subTabs([
       { id: 'cheatsheet', label: 'Cheatsheet', body: cheatRows },
-      { id: 'skills', label: `Skills · ${skills.count}`, body: skillTiles },
+      {
+        id: 'skills',
+        label: `Skills · ${skills.count}${playbookCount ? ` · ${playbookCount} playbooks` : ''}`,
+        body: skillTiles
+      },
       { id: 'tools', label: `Tools · ${mcp.toolCount}`, body: toolTiles },
       { id: 'commands', label: 'Commands', body: cliBody },
+      { id: 'mods', label: `Mods · ${mods.features.length}`, body: modTiles(snap) },
       { id: 'hooks', label: `Reflexes · ${hooks.count}`, body: hookRows }
     ])
   );
@@ -1249,7 +1510,8 @@ const pagePersona = (snap: StatusSnapshot): string => {
       ['marketplace', esc(settings.plugin ? `${settings.plugin.marketplace} (${settings.plugin.sourceType})` : '—')],
       ['plugin path', pathLink(runtime.pluginRoot)],
       ['home', pathLink(runtime.home)],
-      ['timezone', esc(runtime.timezone)]
+      ['timezone', esc(runtime.timezone)],
+      ...historyRows(runtime.history)
     ]
   );
   return page(
@@ -1279,14 +1541,33 @@ const GROUP_COLORS: Record<ContextGroup, string> = {
   other: 'var(--dim)'
 };
 
+const HISTORY_LABEL: Record<HistoryState, string> = {
+  on: 'on',
+  off: 'off',
+  'pointer-missing': 'link missing',
+  'history-missing': 'history folder missing',
+  'managed-by-you': 'managed by your own git setup',
+  'git-missing': 'git not installed'
+};
+
+const historyRows = ({ state, gitDir, lastCommit }: StatusSnapshot['runtime']['history']): string[][] => {
+  const tone = state === 'on' ? 'good' : state === 'off' ? 'dim' : 'warn';
+  const snapshot = lastCommit
+    ? [['last snapshot', `${esc(lastCommit.subject)} <span class="dim">${esc(lastCommit.date.slice(0, 10))}</span>`]]
+    : [];
+  const folder = gitDir ? [['history folder', pathLink(gitDir)]] : [];
+  return [['history', `<span class="${tone}">${esc(HISTORY_LABEL[state])}</span>`], ...snapshot, ...folder];
+};
+
 const MANIFEST_ICON: Record<ManifestEntry['status'], { icon: string; cls: string }> = {
   loaded: { icon: '✓', cls: 'good' },
   missing: { icon: '✗', cls: 'bad' },
-  unavailable: { icon: '⚠', cls: 'warn' }
+  unavailable: { icon: '⚠', cls: 'warn' },
+  off: { icon: '○', cls: 'dim' }
 };
 
 /** The "what loads into every session" view — static @-imports plus the
- *  SessionStart injection. Lives on the Brain page (it's Kevin's context),
+ *  SessionStart injection. Lives on the Brain page (it's the agent's context),
  *  surfaced here as a standalone builder so pageBrain can mount it. */
 // Explanations for the load-bearing index files in the Context tab — the few
 // that aren't self-explanatory from their filename. Matched by label suffix.
@@ -1535,7 +1816,7 @@ const pageSystem = (snap: StatusSnapshot): string => {
       `${settings.secrets.filter((entry) => entry.present).length} set · values never shown`,
       settings.secrets.length
         ? `<div class="secrets-table">${table(['key', 'status'], secretRows)}</div>`
-        : hint(`No secrets configured. Add keys to ${runtimeDirName()}/secrets/.env (loaded at boot, never displayed).`)
+        : hint(`No secrets configured. Add keys to ${RUNTIME_DIR}/secrets/.env (loaded at boot, never displayed).`)
     )
   ].join('');
 
@@ -1585,9 +1866,9 @@ const upgradeSeverityClass = (severity: string): string =>
 /** System → Changelog tab: every release from CHANGELOG.md, each with its
  *  Added/Changed/Fixed notes and its machine-actionable Upgrade block. */
 const renderChangelog = (snap: StatusSnapshot): string => {
-  const { upgradeState, releasesBehind, baselineVersion, version } = snap.runtime;
+  const { upgradeState, releasesBehind, baselineVersion, version, pluginName } = snap.runtime;
   if (!snap.changelog.length) {
-    return hint('No CHANGELOG.md found in the plugin yet. Cut one with /agent-kevin:release.');
+    return hint(`No CHANGELOG.md found in the plugin yet. Cut one with /${pluginName}:release.`);
   }
   const banner =
     upgradeState === 'pending'
@@ -1642,12 +1923,27 @@ const pageStatus = (snap: StatusSnapshot): string => {
   const missing = context.staticImports.filter((item) => !item.present);
 
   const stats = statStrip([
-    stat(health.overdue, 'overdue tasks', health.overdue ? 'bad' : 'good'),
-    stat(health.pendingCompiles, 'pending compiles', health.pendingCompiles ? 'warn' : 'good'),
-    stat(health.logErrors, 'log errors today', health.logErrors ? 'bad' : 'good'),
-    stat(health.missingImports, 'missing imports', health.missingImports ? 'bad' : 'good'),
-    stat(health.malformedTasks, 'unreadable tasks', health.malformedTasks ? 'bad' : 'good'),
-    stat(tasks.stale, 'stale · info only')
+    {
+      num: health.overdue,
+      label: 'overdue tasks',
+      tone: health.overdue ? 'bad' : 'good',
+      nav: 'tasks/agenda/agenda-overdue'
+    },
+    {
+      num: health.pendingCompiles,
+      label: 'pending compiles',
+      tone: health.pendingCompiles ? 'warn' : 'good',
+      nav: 'brain/pipeline'
+    },
+    { num: health.logErrors, label: 'log errors today', tone: health.logErrors ? 'bad' : 'good', nav: 'system/logs' },
+    {
+      num: health.missingImports,
+      label: 'missing imports',
+      tone: health.missingImports ? 'bad' : 'good',
+      nav: 'brain/context'
+    },
+    { num: health.malformedTasks, label: 'unreadable tasks', tone: health.malformedTasks ? 'bad' : 'good' },
+    { num: tasks.stale, label: 'stale', caption: 'info only', nav: 'tasks/attention/attention-stale' }
   ]);
 
   const malformedBody =
@@ -1682,7 +1978,7 @@ const pageStatus = (snap: StatusSnapshot): string => {
 
   const importsBody =
     hint(
-      'Files the CLAUDE.md @-import chain loads at session start — a missing one means a session boots without that context.'
+      'Files the .claude/CLAUDE.md @-import chain loads at session start (the AGENTS.md manual, the identity stack, the indexes) — a missing one means a session boots without that context.'
     ) +
     (missing.length
       ? missing
@@ -1854,6 +2150,7 @@ export const renderDashboardHtml = (snap: StatusSnapshot): string => {
   return fill(TEMPLATE, {
     TITLE: esc(`${snap.persona.name} · Agent OS`),
     EMOJI: esc(snap.persona.emoji || '🤖'),
+    FOCUS_CSS,
     GENERATED_AT: esc(snap.runtime.generatedAt),
     LAST_SYNC: esc(snap.runtime.lastSync),
     SYNC_CMD: esc(syncCmd),
@@ -1861,6 +2158,7 @@ export const renderDashboardHtml = (snap: StatusSnapshot): string => {
     NAV: sidebarNav(snap) + sidebarSurfaces(snap),
     SIDEFOOT: sidebarFoot(snap),
     PAGES: PAGES.map((item) => PAGE_BUILDERS[item.id](snap)).join('\n'),
-    FOOTER: footer
+    FOOTER: footer,
+    DATA: jsonBlock('focus-data', focusData(snap.focus), 'FOCUS')
   });
 };

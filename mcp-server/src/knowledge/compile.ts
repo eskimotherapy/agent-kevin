@@ -9,13 +9,14 @@ import { FILES, FOLDERS, KNOWLEDGE } from '@/config';
 import { chunkSessionLog } from '@/knowledge/chunk';
 import { ENTRY_HEADER_RE } from '@/knowledge/session-format';
 import { loadState, saveState } from '@/knowledge/state';
-import { hashBuffer, listRawFiles, loadScriptTemplate, readWikiIndex, renderTemplate } from '@/knowledge/utils';
+import { hashBuffer, listInboxFiles, listRawFiles, loadScriptTemplate, renderTemplate } from '@/knowledge/utils';
 import type { CompileState, IngestedEntry, PartialEntry } from '@/shared/types';
 import { agentDisplayName } from '@/shared/agent-name';
 import { nowISO } from '@/shared/date';
-import { existsSync } from 'node:fs';
-import { mkdir, readFile, readdir, rename } from 'node:fs/promises';
-import { basename, resolve } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
+import { mkdir, readFile, readdir, rename, rm, stat } from 'node:fs/promises';
+import { basename, dirname, extname, isAbsolute, posix, relative, resolve, sep } from 'node:path';
 
 /**
  * Byte offset of `buf` already compiled, per the file's ingest record.
@@ -35,8 +36,7 @@ import { basename, resolve } from 'node:path';
 function compiledOffset(buf: Buffer, record: IngestedEntry | undefined): number {
   if (!record) return 0;
   if (record.bytes != null) {
-    const intact =
-      record.bytes <= buf.length && record.prefix_hash === hashBuffer(buf.subarray(0, record.bytes));
+    const intact = record.bytes <= buf.length && record.prefix_hash === hashBuffer(buf.subarray(0, record.bytes));
     return intact ? record.bytes : 0;
   }
   return record.hash === hashBuffer(buf) ? buf.length : 0;
@@ -106,51 +106,55 @@ async function feedbackChanged(state: CompileState): Promise<{ changed: boolean;
   return { changed: !prev || prev.hash !== hash, hash };
 }
 
-async function listInboxArtifacts(): Promise<string[]> {
+const inboxRelative = (abs: string): string => relative(FOLDERS.INBOX_RAW, abs);
+
+const archivedRelPath = (inboxRel: string): string => posix.join('raw/archive/inbox', ...inboxRel.split(sep));
+
+async function pruneEmptyInboxDirs(dir: string): Promise<void> {
+  if (dir === FOLDERS.INBOX_RAW || inboxRelative(dir).startsWith('..')) {
+    return;
+  }
+  const entries = await readdir(dir);
+  if (!entries.every((name) => KNOWLEDGE.IGNORED_FILES.has(name))) {
+    return;
+  }
+  await rm(dir, { recursive: true, force: true });
+  await pruneEmptyInboxDirs(dirname(dir));
+}
+
+const unusedDir = (base: string, attempt = 1): string => {
+  const candidate = attempt === 1 ? base : `${base}-${attempt}`;
+  return existsSync(candidate) ? unusedDir(base, attempt + 1) : candidate;
+};
+
+const expandInboxZip = (zip: string): void => {
+  const dest = unusedDir(resolve(dirname(zip), basename(zip, extname(zip))));
   try {
-    const entries = await readdir(FOLDERS.INBOX_RAW, { withFileTypes: true });
-    return entries
-      .filter((e) => e.isFile() && !e.name.startsWith('.'))
-      .map((e) => resolve(FOLDERS.INBOX_RAW, e.name))
-      .sort();
-  } catch {
-    return [];
+    execFileSync('unzip', ['-q', zip, '-d', dest, '-x', '__MACOSX/*'], { stdio: 'ignore' });
+  } catch (cause) {
+    rmSync(dest, { recursive: true, force: true });
+    throw new Error(
+      `Could not unzip ${inboxRelative(zip)} (${(cause as Error).message}): fix or remove it from the inbox`,
+      { cause }
+    );
   }
-}
+  const archived = resolve(FOLDERS.INBOX_ARCHIVE, inboxRelative(zip));
+  mkdirSync(dirname(archived), { recursive: true });
+  renameSync(zip, archived);
+};
 
-// ── Prompt builders (parallel reads) ─────────────────────────────────
+const expandInboxZips = (): void =>
+  listInboxFiles()
+    .filter((abs) => extname(abs).toLowerCase() === '.zip')
+    .forEach(expandInboxZip);
 
-/**
- * Read Kevin's operating manual. Two possible locations depending on whether
- * a pre-existing CLAUDE.md was found at /init time:
- *   1. <HOME>/CLAUDE.local.md — present only when init detected a collision
- *      with the user's existing CLAUDE.md and wrote Kevin's version alongside.
- *   2. <HOME>/CLAUDE.md       — the default location, no collision case.
- * CLAUDE.local.md takes priority because, when both exist, the local one is
- * Kevin's and the bare CLAUDE.md belongs to the user.
- */
-async function readOperatingManual(): Promise<string> {
-  for (const path of [FILES.CLAUDE_LOCAL, FILES.CLAUDE]) {
-    try {
-      return await readFile(path, 'utf-8');
-    } catch {
-      continue;
-    }
-  }
-  return '(operating manual not found — run /agent-kevin:init)';
-}
+// ── Prompt builders ──────────────────────────────────────────────────
+// The manual, USER.md, the wiki index, and the memory index are in the caller's
+// context already; embedding them pushed every result past the host's cap.
 
-async function buildSessionPrompt(fileName: string, chunkContent: string): Promise<string> {
-  const [schema, user, wikiIndex] = await Promise.all([
-    readOperatingManual(),
-    readFile(FILES.USER, 'utf-8').catch(() => '(USER.md not found — run /agent-kevin:init)'),
-    readWikiIndex()
-  ]);
+function buildSessionPrompt(fileName: string, chunkContent: string): string {
   return renderTemplate(SESSION_TEMPLATE, {
     agentName: agentDisplayName(),
-    schema,
-    user,
-    wikiIndex,
     fileName,
     logContent: chunkContent,
     userKnowledgeDir: FOLDERS.USER_KNOWLEDGE,
@@ -161,30 +165,39 @@ async function buildSessionPrompt(fileName: string, chunkContent: string): Promi
 }
 
 async function buildFeedbackPrompt(): Promise<string> {
-  const [feedback, memoryIndex] = await Promise.all([
-    readFile(FILES.FEEDBACK, 'utf-8'),
-    readFile(FILES.MEMORY, 'utf-8').catch(
-      () => '(file does not exist yet — create it with the standard memory index structure)'
-    )
-  ]);
+  const feedback = await readFile(FILES.FEEDBACK, 'utf-8');
   return renderTemplate(FEEDBACK_TEMPLATE, {
     agentName: agentDisplayName(),
     memoryIndexPath: FILES.MEMORY,
-    memoryIndex,
     feedback,
     now: nowISO()
   });
 }
 
+const READ_BY_PATH_EXTENSIONS = new Set(['.pdf', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.heic']);
+
+const inlineText = async (inboxPath: string): Promise<string | null> => {
+  if (
+    READ_BY_PATH_EXTENSIONS.has(extname(inboxPath).toLowerCase()) ||
+    (await stat(inboxPath)).size > KNOWLEDGE.MAX_INBOX_INLINE_BYTES
+  ) {
+    return null;
+  }
+  const buf = await readFile(inboxPath);
+  return buf.includes(0) ? null : buf.toString('utf-8');
+};
+
+const readByPathNote = (inboxPath: string): string =>
+  `_This file is not inlined here: it is binary, or longer than the compile prompt can carry. Before writing anything, read it from \`${inboxPath}\` with your file-reading tool, in parts (PDFs at most 20 pages at a time) until you have covered all of it. If your host can't read PDFs, run \`pdftotext -layout "${inboxPath}" -\` instead. If you can't read the format at all, write no articles and say which format it was._`;
+
 async function buildInboxPrompt(inboxPath: string): Promise<string> {
-  const fileName = basename(inboxPath);
-  const [inboxContent, wikiIndex] = await Promise.all([readFile(inboxPath, 'utf-8'), readWikiIndex()]);
+  const fileName = inboxRelative(inboxPath);
+  const inboxContent = (await inlineText(inboxPath)) ?? readByPathNote(inboxPath);
   return renderTemplate(INBOX_TEMPLATE, {
     agentName: agentDisplayName(),
-    wikiIndex,
     fileName,
     inboxContent,
-    archivedRelPath: `raw/archive/inbox/${fileName}`,
+    archivedRelPath: archivedRelPath(fileName),
     knowledgeDir: FOLDERS.KNOWLEDGE
   });
 }
@@ -261,10 +274,11 @@ export async function pickNext(): Promise<CompileWorkItem | null> {
   }
 
   // 3. Inbox.
-  const inboxItems = await listInboxArtifacts();
+  expandInboxZips();
+  const inboxItems = listInboxFiles();
   if (inboxItems.length > 0) {
     const inboxPath = inboxItems[0];
-    const fileName = basename(inboxPath);
+    const fileName = inboxRelative(inboxPath);
     const prompt = await buildInboxPrompt(inboxPath);
     state.in_flight = `inbox/${fileName}`;
     await saveState(state);
@@ -327,9 +341,15 @@ const HANDLERS: Array<[string, CompleteHandler]> = [
     async (itemId) => {
       const fileName = itemId.slice('inbox:'.length);
       const src = resolve(FOLDERS.INBOX_RAW, fileName);
+      const rel = inboxRelative(src);
+      if (rel.startsWith('..') || isAbsolute(rel)) {
+        throw new Error(`Inbox item is outside the inbox: ${fileName}`);
+      }
       if (existsSync(src)) {
-        await mkdir(FOLDERS.INBOX_ARCHIVE, { recursive: true });
-        await rename(src, resolve(FOLDERS.INBOX_ARCHIVE, fileName));
+        const dest = resolve(FOLDERS.INBOX_ARCHIVE, fileName);
+        await mkdir(dirname(dest), { recursive: true });
+        await rename(src, dest);
+        await pruneEmptyInboxDirs(dirname(src));
       }
       return true;
     }
@@ -359,11 +379,8 @@ export async function markComplete(itemId: string): Promise<{ ok: true; promoted
 
 export async function getStatus(): Promise<CompileStatus> {
   const state = await loadState();
-  const [sessions, fb, inboxItems] = await Promise.all([
-    pendingSessions(state),
-    feedbackChanged(state),
-    listInboxArtifacts()
-  ]);
+  const [sessions, fb] = await Promise.all([pendingSessions(state), feedbackChanged(state)]);
+  const inboxItems = listInboxFiles();
   return {
     pending: {
       sessions: sessions.length,

@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
-import { RUNTIME_DIR_DEFAULT, agentKeyName } from '@/shared/naming';
+import { RUNTIME_DIR, agentKeyName } from '@/shared/naming';
 
 /**
  * Run `fn` against a throwaway home whose `IDENTITY.md` holds `body` (omit to
@@ -13,7 +13,7 @@ import { RUNTIME_DIR_DEFAULT, agentKeyName } from '@/shared/naming';
  */
 const withIdentity = <T>(body: string | undefined, fn: () => T): T => {
   const home = mkdtempSync(resolve(tmpdir(), 'agent-name-test-'));
-  mkdirSync(resolve(home, RUNTIME_DIR_DEFAULT), { recursive: true });
+  mkdirSync(resolve(home, RUNTIME_DIR), { recursive: true });
   if (body !== undefined) {
     writeFileSync(resolve(home, 'IDENTITY.md'), body);
   }
@@ -36,7 +36,7 @@ const identity = (name: string): string => `# Identity\n\n## Who\n\n- **Name:** 
 
 describe('agentDisplayName', () => {
   test('reads a renamed agent from IDENTITY.md', () => {
-    expect(withIdentity(identity('Vikrum'), agentDisplayName)).toBe('Vikrum');
+    expect(withIdentity(identity('Vega'), agentDisplayName)).toBe('Vega');
   });
 
   test('multi-word names survive intact', () => {
@@ -73,7 +73,7 @@ describe('agentDisplayName', () => {
 
   test('is read live, so a rename takes effect without a restart', () => {
     const home = mkdtempSync(resolve(tmpdir(), 'agent-name-live-'));
-    mkdirSync(resolve(home, RUNTIME_DIR_DEFAULT), { recursive: true });
+    mkdirSync(resolve(home, RUNTIME_DIR), { recursive: true });
     const ownKey = agentKeyName('HOME');
     const priorHome = process.env.AGENT_HOME;
     const priorOwn = process.env[ownKey];
@@ -82,8 +82,8 @@ describe('agentDisplayName', () => {
     try {
       writeFileSync(resolve(home, 'IDENTITY.md'), identity('Kevin'));
       expect(agentDisplayName()).toBe('Kevin');
-      writeFileSync(resolve(home, 'IDENTITY.md'), identity('Vikrum'));
-      expect(agentDisplayName()).toBe('Vikrum');
+      writeFileSync(resolve(home, 'IDENTITY.md'), identity('Vega'));
+      expect(agentDisplayName()).toBe('Vega');
     } finally {
       if (priorHome === undefined) delete process.env.AGENT_HOME;
       else process.env.AGENT_HOME = priorHome;

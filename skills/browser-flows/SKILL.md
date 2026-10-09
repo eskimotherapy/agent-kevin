@@ -5,10 +5,9 @@ description: >
   scrape a page into structured data, fill a form, or click through a multi-step
   task. Kevin opens a headed Chrome and (only when a flow needs it) waits for you
   to log in by hand — your real session, no API keys. Flows are pluggable, one
-  folder each; `hacker-news` is the reference example. Manually invoked only — use
-  /agent-kevin:browser-flows with plain instructions like "digest the top Hacker
-  News stories" or by naming a flow.
-disable-model-invocation: true
+  folder each; `hacker-news` is the reference example. Triggers on plain
+  instructions like "digest the top Hacker News stories", naming a flow, or
+  /browser-flows.
 allowed-tools:
   - Bash
   - Read
@@ -58,7 +57,7 @@ A flow resolves each field `params.x ?? process.env.SECRET ?? config.x ?? defaul
 
 **`.env`** is the thin secret overlay for the day a value must NOT be readable or committed (a real card against staging, a live password). The dispatcher loads it and injects it into **that flow's child alone** (scoped — one flow's secrets never reach another); the flow reads it from `process.env`. Values never pass through a param, never enter the conversation, and are unreadable by the agent's own Read/Bash. The run result lists the loaded key **names** only.
 
-- `.env` is always in **HOME**, never the plugin repo — beside a HOME flow's `index.ts`, or a same-named folder holding just `.env` for a built-in flow. The loader **refuses** anything under `.kevin/secrets/`, so a flow can't reach Kevin's own operational keys (genuinely-shared secrets go in `.kevin/secrets/.env`, inherited by all flows and overridden by a flow's own `.env`).
+- `.env` is always in **HOME**, never the plugin repo — beside a HOME flow's `index.ts`, or a same-named folder holding just `.env` for a built-in flow. The loader **refuses** anything under `.state/secrets/`, so a flow can't reach Kevin's own operational keys (genuinely-shared secrets go in `.state/secrets/.env`, inherited by all flows and overridden by a flow's own `.env`).
 - Ship a committed `.env.example` (the one `.env*` git tracks) listing the secret keys a flow expects; the real `.env` stays local.
 - A flow author's one rule: read secrets from `process.env`, and **never `log()` a secret value** — flow stdout is captured into the result.
 
@@ -116,4 +115,4 @@ Add `auth: { loginPath, homePath }` to a target when the flow logs in (then `run
 
 ## Selector tuning
 
-Selectors are the only thing to retune when a site changes. On failure, `step()` writes `<step>-FAILED.png` + an aria snapshot to the run's capture dir. Read those, fix the locator (prefer `getByRole`/`getByLabel`), re-run — a persisted login (for auth flows) skips re-login.
+Selectors are the only thing to retune when a site changes. On failure, `step()` writes `<step>-FAILED.png` to the run's capture dir and prints an aria snapshot to stderr. Read those, fix the locator (prefer `getByRole`/`getByLabel`), re-run — a persisted login (for auth flows) skips re-login.

@@ -1,7 +1,6 @@
 ---
 name: knowledge-compile
-description: Compile raw session logs, feedback, and inbox items into structured wiki articles. Orchestrated in this session — MCP returns work items, Claude synthesizes, MCP confirms.
-disable-model-invocation: true
+description: Compile raw session logs, feedback, and inbox items into structured wiki articles. Orchestrated in this session — MCP returns work items, Claude synthesizes, MCP confirms. Triggers on "compile my knowledge", "process the inbox", "absorb today's sessions", or /knowledge-compile.
 allowed-tools: mcp__plugin_agent-kevin_kevin__compile_status, mcp__plugin_agent-kevin_kevin__compile_next, mcp__plugin_agent-kevin_kevin__compile_write, Read, Write, Edit, Glob, Grep
 ---
 
@@ -16,7 +15,7 @@ Compile raw inputs from `<HOME>/knowledge/raw/` into structured wiki articles. T
    - If `done: true`, you're finished. Stop.
    - Otherwise, item is `{ itemId, kind, fileName, prompt, meta }`. `kind` is `session` | `feedback` | `inbox`.
 3. **Read the `prompt` field carefully.** It contains:
-   - The CLAUDE.md operating manual (how to organise the wiki)
+   - The AGENTS.md operating manual (how to organise the wiki)
    - The current `USER.md` (who the user is)
    - The current knowledge/index.md
    - Every existing wiki article (markdown-fenced for grounding)
@@ -42,6 +41,8 @@ When the loop ends (`compile_next` returns `done: true`) **and at least one item
 3. Overwrite the `## Open Questions` section of `<HOME>/knowledge/memory/index.md` with the result (create it directly above `## Daily Memory` if absent). **Overwrite, never append** — this is *derived state*, regenerated each compile so filled gaps drop off and unfilled ones persist. Hard cap 7. If nothing qualifies, write `_None — wiki is internally consistent as of <date>._`.
 
 Format each as one line: `- **[stale|contradiction|missing]** <the gap — and where it shows up>`.
+
+Those three kinds are the only ones. A gap that got filled drops off the list; never carry it forward as `[resolved]`.
 
 Do **not** invent gaps to hit a quota. Most runs surface 0–3. This is a judgment pass, not a checklist. Because `memory/index.md` is auto-loaded every session, the list becomes ambient context — no briefing wiring needed.
 

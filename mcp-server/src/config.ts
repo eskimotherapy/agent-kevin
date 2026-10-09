@@ -1,4 +1,4 @@
-import { runtimeDirName } from '@/shared/naming';
+import { dataDirOf } from '@/shared/naming';
 import { agentHomePath, env, isAgentHome, loadedSecretKeyNames } from '@/shared/env';
 import { expandTilde } from '@/shared/paths';
 import { existsSync, readFileSync } from 'node:fs';
@@ -21,7 +21,7 @@ const fromEnv = (key: string, fallback: string) => expandTilde(env(key) || fallb
 // `AGENT_HOME`, so repeat calls are an env read plus a `resolve`.
 const homeRoot = (): string => agentHomePath();
 const knowledgeRoot = (): string => fromEnv('AGENT_KNOWLEDGE', resolve(homeRoot(), 'knowledge'));
-const dataRoot = (): string => resolve(homeRoot(), runtimeDirName());
+const dataRoot = (): string => dataDirOf(homeRoot());
 const secretsRoot = (): string => resolve(dataRoot(), 'secrets');
 
 // Env values + secret loading live in `@/shared/env` (a config-free module — see
@@ -69,6 +69,10 @@ export const MARKDOWN_URL = env('MARKDOWN_URL') || 'obsidian://open?path={path}&
  * harness-agnostic capture core stays one substitution away from a fork. */
 export const PLUGIN_NAME = 'agent-kevin';
 
+/** `kevin` for `agent-kevin`: the CLI's file name under `bin/`, the MCP server's key in the
+ *  manifest, and the agent's handle in task frontmatter and threads. */
+export const AGENT_SLUG = PLUGIN_NAME.replace(/^agent-/, '');
+
 /** Plugin version from `.claude-plugin/plugin.json`, read once at module load.
  *  Falls back to `0.0.0` if the manifest is missing or unparseable. */
 export const PLUGIN_VERSION = ((): string => {
@@ -92,6 +96,10 @@ export const FOLDERS = {
   },
   get DATA() {
     return dataRoot();
+  },
+  /** Each focus page's last queue pull: queue.json for the home page, queue.<slug>.json per project. */
+  get FOCUS_QUEUES() {
+    return resolve(dataRoot(), 'focus');
   },
   get CONFIG() {
     return resolve(dataRoot(), 'config');
@@ -186,11 +194,20 @@ export const FILES = {
     return resolve(dataRoot(), 'knowledge.json');
   },
   /** HOME template baseline — which plugin version this home's scaffolded files
-   *  (CLAUDE.md, SOUL.md, settings, rules…) were last reconciled to. Written by
+   *  (AGENTS.md, SOUL.md, settings, rules…) were last reconciled to. Written by
    *  `/init` (fresh homes) and `/agent-kevin:upgrade` (thereafter); read by the
    *  banner + dashboard to flag pending HOME migrations. See version.ts. */
   get VERSION() {
     return resolve(dataRoot(), 'version.json');
+  },
+  /** Planning watermarks (`goals-week`…) stamped by `skills/sync/scripts/watermark.ts`, plus
+   *  the runtime keys in `Cadence` (shared/cadence.ts). */
+  get CADENCE() {
+    return resolve(dataRoot(), 'cadence.json');
+  },
+  /** Snooze streaks and snoozed-through dates per notice (notices/ledger.ts). */
+  get NOTICES() {
+    return resolve(dataRoot(), 'notices.json');
   },
   get REPORTS_INDEX() {
     return resolve(FOLDERS.REPORTS, 'index.md');
@@ -201,13 +218,25 @@ export const FILES = {
   get IDENTITY() {
     return resolve(homeRoot(), 'IDENTITY.md');
   },
-  /** The agent's operating manual. Lives at <HOME>/CLAUDE.md by default. If a
-   *  CLAUDE.md already existed when /init ran (plugin installed into an
-   *  existing project), init writes to CLAUDE_LOCAL instead and leaves the
-   *  user's CLAUDE.md untouched. */
+  /** The agent's operating manual — harness-neutral, read natively by every
+   *  AGENTS.md-aware CLI. Claude Code reaches it through the CLAUDE bridge. */
+  get AGENTS() {
+    return resolve(homeRoot(), 'AGENTS.md');
+  },
+  /** The Claude Code bridge: `@-imports` the manual + identity stack and holds
+   *  the rules that apply only under Claude Code. Lives in `.claude/` so the
+   *  home root carries one manual, not one per harness. */
   get CLAUDE() {
+    return resolve(homeRoot(), '.claude', 'CLAUDE.md');
+  },
+  /** Pre-0.4.0 manual location (root CLAUDE.md), still read until the home's
+   *  upgrade migrates it. After that, a root CLAUDE.md here is the operator's
+   *  own project file, never the agent's. */
+  get CLAUDE_ROOT() {
     return resolve(homeRoot(), 'CLAUDE.md');
   },
+  /** Pre-0.4.0 alternate manual location — init wrote here when a root
+   *  CLAUDE.md already existed. Read with priority until migrated. */
   get CLAUDE_LOCAL() {
     return resolve(homeRoot(), 'CLAUDE.local.md');
   },
@@ -231,6 +260,31 @@ export const FILES = {
   }
 } as const;
 
+/**
+ * The identity stack every session starts with, in load order: what the Claude Code
+ * bridge (`templates/CLAUDE.md`) `@-imports` after the operating manual. A harness
+ * without `@-import` (Codex) injects these same files from its SessionStart hook; the
+ * manual itself is not listed because such harnesses read `AGENTS.md` natively.
+ */
+export const staticContextFiles = (): string[] => [
+  FILES.SOUL,
+  FILES.IDENTITY,
+  FILES.USER,
+  FILES.KNOWLEDGE,
+  FILES.MEMORY,
+  resolve(FOLDERS.PROJECTS, 'TASKS.md')
+];
+
+/**
+ * Where the operating manual is right now. `AGENTS.md` once the home is on the
+ * 0.4.0 layout; before that the legacy locations, local first (in the init
+ * collision case the local file was the agent's and the root one the user's).
+ * Falls back to the AGENTS path when nothing exists, so writers land on the
+ * current layout.
+ */
+export const operatingManualPath = (): string =>
+  [FILES.AGENTS, FILES.CLAUDE_LOCAL, FILES.CLAUDE_ROOT].find((path) => existsSync(path)) ?? FILES.AGENTS;
+
 export const KNOWLEDGE = {
   MEMORY_PRUNE_DAYS: 14,
   MAX_TURN_CHARS: 10_000,
@@ -243,10 +297,10 @@ export const KNOWLEDGE = {
   MAX_CHUNK_BYTES: 300 * 1024,
   // Cap on the raw chunk inlined into each compile_next prompt. Observed MCP
   // tool-response cap is ~16K tokens / ~50KB chars. With ~20KB overhead
-  // (CLAUDE.md ~8KB + USER.md ~2KB + wiki index ~5KB + template boilerplate
+  // (AGENTS.md ~8KB + USER.md ~2KB + wiki index ~5KB + template boilerplate
   // ~3KB), a 30KB chunk leaves margin under the cap.
   MAX_SESSION_LOG_CHUNK_BYTES: 30 * 1024,
-  MAX_COMPILE_TURNS: 60,
+  MAX_INBOX_INLINE_BYTES: 30 * 1024,
   IGNORED_FILES: new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini', '.gitkeep'])
 } as const;
 
@@ -262,8 +316,8 @@ export const CONTEXT = {
 } as const;
 
 /**
- * True once `/agent-kevin:init` has been run *here*, keyed on the same data-dir
- * marker `agentHomePath` walks for.
+ * True once `/agent-kevin:init` has been run *here*, keyed on the same home
+ * marker (`HOME_MARKER_FILES` inside the data dir) `agentHomePath` walks for.
  *
  * Not SOUL.md: every sibling agent's home carries one, so a SOUL.md test answers
  * "some agent lives here", not "this agent lives here". The home falls back to

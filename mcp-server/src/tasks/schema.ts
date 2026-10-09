@@ -39,6 +39,7 @@ export const defaultFrontmatter = (project: string, title: string, assignee: str
   created: todayDate(),
   updated: todayDate(),
   due: '',
+  horizon: '',
   depends_on: [],
   blocked_by: '',
   parent: '',
@@ -54,18 +55,47 @@ const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---/;
  * Split a YAML inline array body (between [ and ]) into items,
  * respecting single- and double-quoted strings so quoted commas don't split items.
  */
+const decodeQuoted = (raw: string, fallback: string): string => {
+  try {
+    const parsed: unknown = JSON.parse(`"${raw}"`);
+    return typeof parsed === 'string' ? parsed : fallback;
+  } catch {
+    return fallback;
+  }
+};
+
 const splitInlineArray = (inner: string): string[] => {
   const items: string[] = [];
   let buf = '';
+  let raw = '';
+  let quotedFrom = 0;
   let quote: '"' | "'" | null = null;
+  let escaped = false;
   for (const ch of inner) {
     if (quote) {
-      if (ch === quote) quote = null;
-      else buf += ch;
+      if (escaped) {
+        buf += ch;
+        raw += ch;
+        escaped = false;
+      } else if (quote === '"' && ch === '\\') {
+        raw += ch;
+        escaped = true;
+      } else if (ch === quote) {
+        // A double-quoted item is written JSON-escaped (\t, \n); decode it the way scalars are.
+        if (quote === '"') {
+          buf = buf.slice(0, quotedFrom) + decodeQuoted(raw, buf.slice(quotedFrom));
+        }
+        quote = null;
+      } else {
+        buf += ch;
+        raw += ch;
+      }
       continue;
     }
     if (ch === '"' || ch === "'") {
       quote = ch;
+      raw = '';
+      quotedFrom = buf.length;
       continue;
     }
     if (ch === ',') {
@@ -87,8 +117,16 @@ const parseYamlValue = (raw: string): string | string[] => {
     if (inner.trim() === '') return [];
     return splitInlineArray(inner);
   }
-  // Quoted string
-  if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
+  // Double-quoted strings are written JSON-escaped; an older unescaped one still reads by stripping its quotes.
+  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      return typeof parsed === 'string' ? parsed : trimmed.slice(1, -1);
+    } catch {
+      return trimmed.slice(1, -1);
+    }
+  }
+  if (trimmed.startsWith("'") && trimmed.endsWith("'")) {
     return trimmed.slice(1, -1);
   }
   return trimmed;
@@ -168,6 +206,7 @@ const parseFrontmatterFull = (raw: string): ParsedFrontmatter | null => {
     created: str('created'),
     updated: str('updated'),
     due: str('due'),
+    horizon: str('horizon'),
     depends_on: arr('depends_on'),
     blocked_by: str('blocked_by'),
     parent: str('parent'),
@@ -254,11 +293,11 @@ const NEEDS_QUOTING = /[:\[\]{}#&*!|>'"%@`,?]/;
 export const serializeValue = (val: string | string[] | number): string => {
   if (Array.isArray(val)) {
     if (val.length === 0) return '[]';
-    const items = val.map((item) => (NEEDS_QUOTING.test(item) ? `"${item}"` : item));
+    const items = val.map((item) => (NEEDS_QUOTING.test(item) ? JSON.stringify(item) : item));
     return `[${items.join(', ')}]`;
   }
   if (typeof val === 'number') return String(val);
-  if (NEEDS_QUOTING.test(val)) return `"${val}"`;
+  if (NEEDS_QUOTING.test(val)) return JSON.stringify(val);
   return val;
 };
 
@@ -283,6 +322,7 @@ export const FRONTMATTER_FIELDS: (keyof TaskFrontmatter)[] = [
   'created',
   'updated',
   'due',
+  'horizon',
   'depends_on',
   'blocked_by',
   'parent',

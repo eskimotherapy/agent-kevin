@@ -103,15 +103,29 @@ main { flex: 1; min-width: 0; padding: 30px 38px 70px; }
 
 /* ── stat strip ────────────────────────────────────────────────────── */
 .statstrip {
-  display: flex; flex-wrap: wrap; gap: 8px 34px;
-  margin: 20px 0 4px; padding: 14px 20px;
-  background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px;
+  margin: 16px 0 2px;
 }
-.stat .num { font-size: 21px; font-weight: 600; color: var(--text); }
-.stat .num.bad { color: var(--red); }
-.stat .num.warn { color: var(--amber); }
-.stat .num.good { color: var(--green); }
-.stat .lab { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; }
+.stat {
+  position: relative; padding: 7px 12px 7px 14px; border-radius: 8px;
+  display: flex; flex-direction: column; justify-content: center;
+  background: var(--panel); border: 1px solid var(--border); overflow: hidden;
+}
+.stat::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--border); }
+.stat.bad::before { background: var(--red); }
+.stat.warn::before { background: var(--amber); }
+.stat.good::before { background: var(--green); }
+.stat.link { cursor: pointer; transition: border-color 0.15s, background 0.15s; }
+.stat.link:hover, .stat.link:focus-visible { border-color: #3a424d; background: var(--panel-2); outline: none; }
+.stat .top { display: flex; align-items: baseline; gap: 7px; min-width: 0; }
+.stat .num { flex: none; font-size: 17px; font-weight: 600; color: var(--text); line-height: 1.2; }
+.stat.bad .num { color: var(--red); }
+.stat.warn .num { color: var(--amber); }
+.stat.good .num { color: var(--green); }
+.stat .lab { color: var(--dim); font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.05em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stat .cap { color: var(--dim); font-size: 10.5px; margin-top: 1px; opacity: 0.75; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+{{FOCUS_CSS}}
 
 /* ── sections ──────────────────────────────────────────────────────── */
 .section { margin: 26px 0; }
@@ -170,7 +184,7 @@ td .nowrap a, td a { white-space: nowrap; }
 [data-subpanel] { display: none; }
 [data-subpanel].active { display: block; }
 
-/* ── radar digest (Sessions → Recent) — rendered where-am-i markdown ─── */
+/* ── radar digest (Sessions → Recent) — rendered radar markdown ──────── */
 .radar-md { font-size: 13px; line-height: 1.6; }
 .radar-md h1 { font-size: 15px; margin: 0 0 14px; color: var(--text); }
 .radar-md h2 { font-size: 12px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--dim);
@@ -320,6 +334,7 @@ pre.logtail .logline.lvl-error { color: var(--red); }
 .tile .tname { font-size: 13px; }
 .tile .tname .ico { margin-right: 7px; }
 .tile .tdesc { color: var(--dim); font-size: 12px; margin-top: 5px; line-height: 1.45; }
+.tile .tplays { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
 
 /* ── bars / charts ─────────────────────────────────────────────────── */
 .flexbar { display: flex; height: 12px; border-radius: 6px; overflow: hidden;
@@ -592,14 +607,26 @@ kbd {
     pages.forEach((p) => p.classList.toggle('active', p.dataset.page === page));
     navItems.forEach((a) => a.classList.toggle('active', a.dataset.nav === page));
   };
+  // `page/sub/section`: a stat tile names the section it counts, which scrolls into view
+  // and flashes, so a tile on its own tab still visibly lands somewhere.
   const open = (spec) => {
-    const [name, sub] = (spec || '').split('/');
+    const [name, sub, section] = (spec || '').split('/');
     show(name);
     if (!sub) return;
     const active = document.querySelector('.page.active');
     active?.querySelectorAll('.subtab').forEach((button) => {
       if (button.dataset.subtab === sub) button.click();
     });
+    const target = section ? document.getElementById(section) : null;
+    if (!target) return;
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    // A faded glow, set inline: a CSS animation would lose to a section's own entrance animation
+    // and replay whenever its tab is shown again; a transition does neither.
+    target.style.transition = 'none';
+    target.style.boxShadow = 'inset 0 0 0 999px rgba(255, 216, 102, 0.07)';
+    void target.offsetWidth;
+    target.style.transition = 'box-shadow 1.4s ease-out';
+    target.style.boxShadow = 'inset 0 0 0 999px rgba(255, 216, 102, 0)';
   };
   // Click-driven (not <a href="#…">): Obsidian's HTML viewer swallows anchor
   // navigation, so nav items are plain elements routed by hand. The hash is
@@ -612,6 +639,9 @@ kbd {
   };
   document.querySelectorAll('[data-nav]').forEach((el) => {
     el.addEventListener('click', () => goto(el.dataset.nav));
+    el.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); goto(el.dataset.nav); }
+    });
   });
   // Surface links: same-frame location.assign is the ONLY navigation Obsidian's
   // HTML viewer permits (verified 2026-07-26 via nav-test.html — relative
@@ -670,7 +700,8 @@ kbd {
     const cat = box.querySelector('.catchip.active')?.dataset.catfilter || 'all';
     box.querySelectorAll('[data-row]').forEach((row) => {
       const okText = !q || row.textContent.toLowerCase().includes(q);
-      const okCat = cat === 'all' || row.dataset.cat === cat;
+      // `*` marks a row that belongs to every category (a roadmap milestone, a queue item).
+      const okCat = cat === 'all' || row.dataset.cat === cat || row.dataset.cat === '*';
       row.style.display = okText && okCat ? '' : 'none';
     });
     // Hide a section heading once every row beneath it is filtered out. Covers
@@ -684,6 +715,11 @@ kbd {
         sibling = sibling.nextElementSibling;
       }
       heading.style.display = anyVisible ? '' : 'none';
+    });
+    // A focus lane or callout whose rows are all filtered out goes too; one with no rows (a hint) stays.
+    box.querySelectorAll('[data-rowgroup]').forEach((group) => {
+      const rows = [...group.querySelectorAll('[data-row]')];
+      group.style.display = rows.length && rows.every((row) => row.style.display === 'none') ? 'none' : '';
     });
   };
   document.querySelectorAll('[data-filterbox]').forEach((box) => {
@@ -793,5 +829,6 @@ kbd {
 
 })();
 </script>
+{{DATA}}
 </body>
 </html>

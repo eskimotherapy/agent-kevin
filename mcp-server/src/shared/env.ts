@@ -1,6 +1,6 @@
-import { RUNTIME_DIR_DEFAULT, agentKeyName, resolveEnv, runtimeDirName } from '@/shared/naming';
+import { LEGACY_RUNTIME_DIR, RUNTIME_DIR, agentKeyName, ownDataDir, resolveEnv } from '@/shared/naming';
 import { expandTilde } from '@/shared/paths';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { dirname, resolve, sep } from 'node:path';
 
 /**
@@ -20,9 +20,8 @@ import { dirname, resolve, sep } from 'node:path';
  * repos, DB credentials — are kept apart by WHERE they live (each HOME's own
  * `.claude/settings.local.json` env block and secrets store), not by special
  * resolution rules. Machine-wide `~/.claude/settings.json` env is only for
- * genuinely shared knobs (timezone, log level, runtime-dir name); putting a
- * per-agent value there under the shared name would hand it to every agent on
- * the box.
+ * genuinely shared knobs (timezone, log level); putting a per-agent value there
+ * under the shared name would hand it to every agent on the box.
  *
  * Robustness: `env()` triggers `loadSecretsEnv()` first, and that load is keyed on
  * the resolved secrets file, so secrets are populated from the CURRENT home no
@@ -34,7 +33,7 @@ import { dirname, resolve, sep } from 'node:path';
 /**
  * Resolve the agent HOME: the per-agent override (e.g. `KEVIN_HOME`) or shared
  * `AGENT_HOME` when set, else the nearest ancestor of cwd (cwd included)
- * carrying this agent's data dir (`runtimeDirName()`, created at init), else
+ * carrying this agent's data dir (`ownDataDir`, created at init), else
  * the same walk from the host's project dir. A bare cwd fallback anchors to
  * wherever the process happened to launch; for a session launched inside a code
  * repo that puts session captures, data-dir state, and logs INSIDE the repo, so
@@ -89,19 +88,30 @@ const homeAbove = (start: string): string | undefined => {
 };
 
 /**
- * True when `path` is this agent's scaffolded home — marked by its data dir,
- * which no sibling agent's home carries. Guards use this to fail loud instead
- * of writing into a repo or another agent's tree. Accepts the DEFAULT dir name
- * alongside the configured one, mirroring `gatedSecretsDirs`: during a
- * runtime-dir migration window the override flips before a home's folder is
- * renamed, and a walk-up that only knew the new name would resolve the home to
- * cwd — putting the secrets gate under the wrong root.
+ * True when `path` is this agent's scaffolded home — marked by a
+ * `HOME_MARKER_FILES` state file inside its data dir, which no sibling agent's
+ * home (and no runtime side effect) creates. The bare data dir stopped being
+ * the marker after it proved forgeable: a hook firing in a foreign repo made
+ * the pre-init logger plant `.kevin/logs/` there, and once the dir existed
+ * every later hook resolved that repo as the home and captured sessions into
+ * it. Guards use this to fail loud instead of writing into a repo or another
+ * agent's tree. A marker whose `version.json` records another plugin is that
+ * plugin's home, not this one's (`isOwnDataDir`).
  */
-export const isAgentHome = (path: string): boolean =>
-  [...new Set([runtimeDirName(), RUNTIME_DIR_DEFAULT])].some((dir) => existsSync(resolve(expandTilde(path), dir)));
+export const isAgentHome = (path: string): boolean => ownDataDir(expandTilde(path)) !== undefined;
 
-/** `<HOME>/<data-dir>/secrets/.env`, resolved live (never frozen) so a test that sets AGENT_HOME is honoured. */
-const secretsEnvFile = (): string => resolve(agentHomePath(), runtimeDirName(), 'secrets', '.env');
+/**
+ * `<HOME>/<data-dir>/secrets/.env`, resolved live so a test that sets AGENT_HOME is honoured;
+ * null outside this agent's home, where no store is proven to be its own.
+ */
+const secretsEnvFile = (): string | null => {
+  const dataDir = ownDataDir(agentHomePath());
+  return dataDir ? resolve(dataDir, 'secrets', '.env') : null;
+};
+
+// Both names, so a store the upgrade hasn't moved yet (or a stray legacy copy) stays out of reach.
+const gatedSecretsDirs = (): string[] =>
+  [RUNTIME_DIR, LEGACY_RUNTIME_DIR].map((name) => resolve(agentHomePath(), name, 'secrets'));
 
 /**
  * Minimal dotenv parser — private. Handing a raw env-file parser (or raw secret
@@ -130,18 +140,6 @@ function parseDotenv(raw: string): Record<string, string> {
 }
 
 /**
- * Every `<HOME>/<data-dir>/secrets` the gate below must refuse — the store in
- * force AND the default one. Both, because the two disagree exactly during a
- * runtime-dir migration: `AGENT_RUNTIME_DIR` flips machine-wide before each
- * home's folder is actually renamed, and gating only the configured dir would
- * leave the real store (still under the default name) wide open in that window.
- */
-const gatedSecretsDirs = (): string[] => {
-  const home = agentHomePath();
-  return [...new Set([runtimeDirName(), RUNTIME_DIR_DEFAULT])].map((dir) => resolve(home, dir, 'secrets'));
-};
-
-/**
  * Parse a standalone `.env` file into a plain map — for callers that inject
  * scoped secrets into a *child* process's env WITHOUT polluting this process's
  * `process.env` (which would leak them into the global secret inventory and
@@ -154,9 +152,9 @@ const gatedSecretsDirs = (): string[] => {
  * Guard: this reader can NEVER touch the agent's own secret store
  * (`<HOME>/<data-dir>/secrets/`). That dir holds the agent's operational keys
  * (GitHub, Google, DB URLs); a flow-scoped loader must not be a path back into
- * it. Any path resolving inside a gated secrets dir returns `{}` — those secrets
- * flow only through `env()`, never this seam. Fails closed: if the gate itself
- * can't be resolved, nothing is read.
+ * it. Any path resolving inside it returns `{}` — those secrets flow only
+ * through `env()`, never this seam. Fails closed: if the gate itself can't be
+ * resolved, nothing is read.
  */
 export function readEnvFile(path: string): Record<string, string> {
   const resolved = resolve(path);
@@ -165,7 +163,7 @@ export function readEnvFile(path: string): Record<string, string> {
       return {};
     }
   } catch {
-    return {}; // can't establish the gate (unreadable manifest, bad override) — read nothing
+    return {}; // can't establish the gate (unreadable manifest) — read nothing
   }
   try {
     return parseDotenv(readFileSync(resolved, 'utf-8'));
@@ -175,7 +173,7 @@ export function readEnvFile(path: string): Record<string, string> {
 }
 
 const secretKeyNames: string[] = [];
-let loadedFrom: string | undefined;
+let loadedFrom: string | null | undefined;
 
 /**
  * Loads `<HOME>/<data-dir>/secrets/.env` into `process.env` (secrets win over
@@ -202,6 +200,9 @@ export function loadSecretsEnv(): void {
   }
   secretKeyNames.length = 0;
   loadedFrom = file;
+  if (file === null) {
+    return;
+  }
   let raw: string;
   try {
     raw = readFileSync(file, 'utf-8');
@@ -276,9 +277,13 @@ export const dbEnvKeyFor = (name: string): string => {
  * it holds only private, non-secret config.
  */
 export function scrubValues(text: string): string {
+  const file = secretsEnvFile();
+  if (file === null) {
+    return text;
+  }
   let secrets: Record<string, string>;
   try {
-    secrets = parseDotenv(readFileSync(secretsEnvFile(), 'utf-8'));
+    secrets = parseDotenv(readFileSync(file, 'utf-8'));
   } catch {
     return text; // no/unreadable secrets/.env — prefix heuristics in the caller still run
   }

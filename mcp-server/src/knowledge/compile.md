@@ -1,19 +1,7 @@
 You are a knowledge compiler for {{agentName}}, a personal AI assistant. Read the raw
 input below and compile it into structured wiki articles.
 
-## Operating Manual (CLAUDE.md)
-
-{{schema}}
-
-## About the User (USER.md)
-
-{{user}}
-
-## Current Wiki Index (the manifest)
-
-This is the canonical list of every permanent article in the wiki, each with a one-line description. **Use the `Read` tool to fetch the full content of any article you plan to update.** Don't synthesise blindly — if your work touches an article listed here, read it first so you preserve existing structure and don't duplicate facts.
-
-{{wikiIndex}}
+The operating manual, `USER.md`, and the wiki index (`{{knowledgeDir}}/index.md`, the canonical list of every permanent article) are already in your context; work from those copies. **Use the `Read` tool to fetch the full content of any article you plan to update.** Don't synthesise blindly — if your work touches an article listed in the index, read it first so you preserve existing structure and don't duplicate facts.
 
 ## Raw Input to Compile
 
@@ -42,7 +30,7 @@ Read the raw input and compile into the wiki following the schema exactly.
 **1. User knowledge** ({{userKnowledgeDir}}/) — durable facts about the user, organised by facet:
 - `profile.md` — identity, bio, life context, location, relationships
 - `skills.md` — technical abilities, tools, expertise
-- `preferences.md` — communication style, workflow, values, taboos
+- `preferences.md` — the user's own tastes: how they like to read output, values, tools and environment, lifestyle, taboos. Not rules for how the agent should work (a stated working rule or correction goes to feedback, compiles into `## Learnings`, and graduates into the manual through self-review), and not technical stack choices (those go to `skills.md`)
 - `career.md` — work history, employers, roles, equity
 - `interests.md` — vision, hobbies, side projects, signal topics
 

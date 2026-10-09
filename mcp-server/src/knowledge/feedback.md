@@ -1,13 +1,8 @@
 You are updating the `## Learnings` section of {{agentName}}'s memory index at
 `{{memoryIndexPath}}`. The memory index is loaded into every session, so
 Learnings becomes hot context that helps {{agentName}} self-correct in real time — NOT
-a formal change log.
-
-## Current memory index
-
-```markdown
-{{memoryIndex}}
-```
+a formal change log. The current memory index is already in your context; `Read` the file
+before editing so the Edit anchors match what is on disk.
 
 ## Current feedback log
 
@@ -32,7 +27,14 @@ trailing content) if it doesn't exist yet.
    across distinct days. Weak or one-off signals get dropped.
 5. **Facts only, no proposals.** Don't say "should change X to Y" — just name
    the pattern. The interactive self-review skill is where proposals happen.
-6. **Update frontmatter** `updated: {{now}}`.
+6. **Graduated themes drop out.** An entry headed `— graduated: <theme>` means the
+   self-review skill moved that rule onto a surface loaded in every session (the manual,
+   SOUL, a code guard). Leave the theme out of Learnings. Bring it back only when a
+   correction dated after that entry clearly concerns the same rule (same behaviour, not
+   just a similar topic), and say in its line that it recurred after graduating. An entry
+   headed `— graduated-rule: <theme>` moves only the rule it quotes: drop that rule's
+   wording from the theme's line and keep the rest of the theme.
+7. **Update frontmatter** `updated: {{now}}`.
 
 **Example of what a good Learnings section looks like:**
 

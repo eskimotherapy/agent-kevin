@@ -1,7 +1,25 @@
 import { describe, expect, test } from 'bun:test';
 import type { StatusSnapshot, TaskRef } from './collect';
+import { buildFocusView } from './focus';
+import { readFocusData } from './focus-data';
 // html-render is pure by design (see its header), so this suite needs no filesystem or HOME.
-import { PAGES, escapeHtml, renderDashboardHtml } from './html-render';
+import { escapeHtml } from './html-primitives';
+import { PAGES, renderDashboardHtml } from './html-render';
+
+const emptyFocus = buildFocusView({
+  project: '',
+  home: '/tmp/home',
+  tasks: [],
+  goals: { daily: [], weekly: [], monthly: [] },
+  roadmaps: [],
+  snapshot: null,
+  self: new Set(['user']),
+  operator: 'Alex',
+  today: '2026-06-15',
+  generatedAt: '09:00',
+  markdownUrl: 'obsidian://open?path={path}',
+  timeZone: 'UTC'
+});
 
 const taskRef = (overrides: Partial<TaskRef> = {}): TaskRef => ({
   id: 'lo-001',
@@ -32,7 +50,8 @@ const makeSnapshot = (overrides: Partial<StatusSnapshot> = {}): StatusSnapshot =
     lastSync: '2026-06-11T09:30:00+08:00',
     baselineVersion: '0.1.4',
     upgradeState: 'current',
-    releasesBehind: 0
+    releasesBehind: 0,
+    history: { state: 'off', gitDir: null, lastCommit: null }
   },
   markdownUrl: 'obsidian://open?path={path}',
   surfaces: [],
@@ -47,19 +66,31 @@ const makeSnapshot = (overrides: Partial<StatusSnapshot> = {}): StatusSnapshot =
     soulSections: [{ title: 'Vibe', lines: ['Concise by default. Walls of text are a crime.'] }]
   },
   operator: {
-    name: 'Basem',
+    name: 'Alex',
     timezone: 'Asia/Kuala_Lumpur',
     currentTimezone: '',
     avatar: 'knowledge/user/assets/avatar.jpg',
     headline: 'Software engineer and founder with 20+ years of experience.',
-    profileSections: [{ title: 'Identity', lines: ['Full name: Basem Emara', 'Location: Cyberjaya, Malaysia'] }],
+    profileSections: [{ title: 'Identity', lines: ['Full name: Alex Chen', 'Location: New York, USA'] }],
     facets: [{ name: 'profile', description: 'bio, identity, family', bytes: 1024, href: 'knowledge/user/profile.md' }]
   },
   skills: {
     count: 2,
     details: [
-      { name: 'sync', description: 'End-to-end refresh of every derived view.', custom: false, auto: false },
-      { name: 'status', description: 'Command-center overview of the whole agent.', custom: false, auto: true }
+      {
+        name: 'sync',
+        description: 'End-to-end refresh of every derived view.',
+        custom: false,
+        auto: false,
+        playbooks: []
+      },
+      {
+        name: 'status',
+        description: 'Command-center overview of the whole agent.',
+        custom: false,
+        auto: true,
+        playbooks: ['morning', 'evening']
+      }
     ]
   },
   mcp: {
@@ -78,16 +109,17 @@ const makeSnapshot = (overrides: Partial<StatusSnapshot> = {}): StatusSnapshot =
     ]
   },
   goals: {
+    daily: [],
     weekly: [],
-    monthly: ['Ship the MD Status application'],
-    yearly: ['Q3: land MD Status; Q4: first customer']
+    monthly: ['Ship the partner onboarding flow'],
+    yearly: ['Q3: launch the beta; Q4: first customer']
   },
-  memoryThreads: ['al-005 MD portal blocked on 2-member rule', 'Acme Corp = day job, Ring 1'],
-  memoryDecisions: ['BP v2.4→v2.5: third-party AI scrubbed'],
+  memoryThreads: ['ab-005 vendor portal blocked on a signing rule', 'Acme Corp = primary client'],
+  memoryDecisions: ['Spec v2.4→v2.5: vendor list trimmed'],
   memoryLearnings: ['One approval is not blanket commit license.'],
-  memoryPending: ['al-014 corporate bank account awaiting CIMB HQ.'],
+  memoryPending: ['ab-014 supplier contract awaiting legal review.'],
   memoryDailyFiles: [
-    { name: '2026-06-10', href: 'knowledge/memory/2026-06-10.md', summary: 'al-016 decided; BP reworked.' }
+    { name: '2026-06-10', href: 'knowledge/memory/2026-06-10.md', summary: 'ab-016 decided; spec reworked.' }
   ],
   sessions: [
     {
@@ -97,7 +129,7 @@ const makeSnapshot = (overrides: Partial<StatusSnapshot> = {}): StatusSnapshot =
       time: '09:12',
       turns: 13,
       cwd: '~/Documents/Agents/Kevin',
-      briefing: 'Morning sync and MDEC portal work',
+      briefing: 'Morning sync and vendor portal work',
       isCommand: false
     },
     {
@@ -140,6 +172,20 @@ const makeSnapshot = (overrides: Partial<StatusSnapshot> = {}): StatusSnapshot =
     }
   ],
   hooks: { count: 1, entries: [{ event: 'SessionStart', command: 'kevin session-start' }] },
+  mods: {
+    features: [
+      {
+        id: 'stamps',
+        title: 'Stamp commands',
+        summary: 'Stamps a note without a model turn.',
+        where: 'slash commands',
+        commands: [{ name: 'stamp', description: 'Stamp a note', argumentHint: '<note>' }],
+        tools: ['stamp_stats']
+      }
+    ],
+    floor: '9.9.9',
+    lastSeen: { version: '0.1.4', date: '2026-06-10' }
+  },
   knowledge: {
     concepts: 1,
     conceptDetails: [
@@ -190,7 +236,8 @@ const makeSnapshot = (overrides: Partial<StatusSnapshot> = {}): StatusSnapshot =
         done: 5,
         updatedAt: '2026-06-10',
         description: 'Agentic personal AI operating system.',
-        roadmap: ''
+        roadmap: '',
+        focus: ''
       }
     ],
     overdueList: [],
@@ -204,7 +251,7 @@ const makeSnapshot = (overrides: Partial<StatusSnapshot> = {}): StatusSnapshot =
         title: 'Blocked task',
         due: '',
         status: 'blocked',
-        blockedBy: 'Awaiting CIMB HQ approval'
+        blockedBy: 'Awaiting legal review'
       })
     ],
     touchedToday: [taskRef({ id: 'lo-002', title: 'Due today task', updated: '2026-06-11' })],
@@ -262,17 +309,28 @@ const makeSnapshot = (overrides: Partial<StatusSnapshot> = {}): StatusSnapshot =
       time: '09:04',
       title: 'Morning brief',
       href: 'reports/briefings/2026-06-11-0904-morning.md',
-      skill: 'morning-briefing',
+      skill: 'briefing',
       status: '🟠',
       category: 'briefings'
     }
   ],
   reportsTotal: 12,
   radarLatest: null,
+  focus: emptyFocus,
   changelog: [],
   health: { overdue: 0, pendingCompiles: 0, logErrors: 0, missingImports: 0, malformedTasks: 0, ok: true },
   ...overrides
 });
+
+/** Every stat tile that counts something names a section that exists, so clicking it lands there. */
+const expectTilesLand = (html: string): void => {
+  const tiles = [...html.matchAll(/data-nav="([^"]+)"[^>]*><div class="top"><span class="num">([^<]+)</g)];
+  expect(tiles.length).toBeGreaterThan(0);
+  const missing = tiles
+    .map(([, nav, num]) => ({ section: nav.split('/')[2], count: parseInt(num, 10) }))
+    .filter(({ section, count }) => section && count > 0 && !html.includes(`id="${section}"`));
+  expect(missing).toEqual([]);
+};
 
 describe('renderDashboardHtml', () => {
   test('renders every page, nav items for visible ones, and one document shell', () => {
@@ -287,7 +345,7 @@ describe('renderDashboardHtml', () => {
     // Healthy snapshots show the green badge; it routes to the Status page.
     expect(html).toContain('class="badge ok" data-nav="status"');
     expect(html).toContain('all nominal');
-    expect(html).toContain('Good morning, Basem');
+    expect(html).toContain('Good morning, Alex');
   });
 
   test('today page surfaces goals, due-today work, blockers, and the activity trail', () => {
@@ -311,9 +369,9 @@ describe('renderDashboardHtml', () => {
         }
       })
     );
-    expect(html).toContain('Ship the MD Status application');
+    expect(html).toContain('Ship the partner onboarding flow');
     expect(html).toContain('Due today task');
-    expect(html).toContain('Awaiting CIMB HQ approval');
+    expect(html).toContain('Awaiting legal review');
     expect(html).toContain('Ongoing');
     expect(html).toContain('Tasks touched');
     // The Ongoing feed's Sessions group now comes from the radar digest, with
@@ -324,13 +382,110 @@ describe('renderDashboardHtml', () => {
     expect(html).toContain('>lo-001</a> A task');
   });
 
+  test("today opens on Focus, drawn with the focus page's lanes and stylesheet, and the Plan tab is gone", () => {
+    const task = (id: string, horizon: string, status: 'active' | 'open' = 'active', due = '') => ({
+      frontmatter: {
+        schema: 1,
+        id,
+        title: `Focus task ${id}`,
+        type: 'task' as const,
+        status,
+        priority: 'P1' as const,
+        project: 'life-os',
+        assignee: ['user'],
+        labels: [],
+        created: '2026-06-01',
+        updated: '2026-06-01',
+        due,
+        horizon,
+        depends_on: [],
+        blocked_by: '',
+        parent: '',
+        closed: ''
+      },
+      description: '',
+      checklist: [],
+      thread: [],
+      filePath: `/tmp/home/projects/life-os/tasks/${id}.md`
+    });
+    const focus = buildFocusView({
+      project: '',
+      home: '/tmp/home',
+      tasks: [
+        task('lo-101', '2026-06-15'),
+        task('lo-102', '2026-06-12', 'open'),
+        task('lo-103', '', 'open', '2026-03-24')
+      ],
+      goals: { daily: [], weekly: ['Ship the radar'], monthly: [] },
+      roadmaps: [],
+      snapshot: {
+        fetchedAt: '2026-06-15T08:30:00Z',
+        groups: [
+          { label: 'My pull requests', empty: 'None open.', items: [], unavailable: "GitHub can't read 2 repos" }
+        ]
+      },
+      self: new Set(['user']),
+      operator: 'Alex',
+      today: '2026-06-15',
+      generatedAt: '09:00',
+      markdownUrl: 'obsidian://open?path={path}',
+      timeZone: 'UTC'
+    });
+    const html = renderDashboardHtml(makeSnapshot({ focus }));
+    const today = html.slice(html.indexOf('data-page="today"'), html.indexOf('data-page="tasks"'));
+    expect(today).toContain('<button class="subtab active" data-subtab="focus">Focus</button>');
+    expect(today).not.toContain('data-subtab="plan"');
+    expect(today).toContain('data-nav="today/focus/focus-carried"');
+    expect(today).toContain(
+      '<div class="stat"><div class="top"><span class="num">0</span><span class="lab">milestones</span>'
+    );
+    expect(today).not.toContain('data-nav="today/focus/focus-roadmap"');
+    expectTilesLand(html);
+    expect(today).toContain('<div class="focusview"><div class="lanes"><section id="focus-today" class="now today');
+    expect(today).toContain('<li class="row" data-row data-cat="life-os"><span class="mark">1</span>');
+    expect(today).toContain('Focus task lo-101');
+    expect(today).toContain('from Fri 12');
+    expect(today).toContain('GitHub can&#39;t read 2 repos');
+    expect(today).toContain('pulled 08:30');
+    expect(today).toContain('<span class="lab">due, not planned</span></div><div class="cap">83d overdue</div>');
+    expect(readFocusData(html)?.lanes.today.map((item) => item.id)).toEqual(['lo-101']);
+    expect(html).toContain('.focusview .lanes {');
+    expect(html).not.toContain('{{FOCUS_CSS}}');
+  });
+
+  test('tasks agenda leads with what is in flight, lists each task once, and its stats open the right tab', () => {
+    const base = makeSnapshot();
+    const html = renderDashboardHtml(base);
+    const tasksPage = html.slice(html.indexOf('data-page="tasks"'), html.indexOf('data-page="projects"'));
+    expect(tasksPage).toContain('▶ In flight');
+    expect(tasksPage).toContain('data-nav="tasks/attention/attention-blocked"');
+    expectTilesLand(html);
+    base.tasks.activeList.forEach((ref) => {
+      const agenda = tasksPage.slice(0, tasksPage.indexOf('data-subpanel="attention"'));
+      expect(agenda.split(`>${ref.id}</a>`).length - 1).toBe(1);
+    });
+  });
+
+  test('in-flight tasks run soonest deadline first, undated last', () => {
+    const base = makeSnapshot();
+    const activeList = [
+      taskRef({ id: 'lo-201', due: '' }),
+      taskRef({ id: 'lo-202', due: '2026-12-31' }),
+      taskRef({ id: 'lo-203', due: '2026-06-12' })
+    ];
+    const html = renderDashboardHtml(makeSnapshot({ tasks: { ...base.tasks, activeList } }));
+    const order = ['lo-203', 'lo-202', 'lo-201'].map((id) => html.indexOf(`>${id}</a>`));
+    expect(order.every((index) => index > 0)).toBe(true);
+    expect(order).toEqual([...order].sort((left, right) => left - right));
+  });
+
   test('brain page carries threads, decisions, concepts, and the memory tab', () => {
     const html = renderDashboardHtml(makeSnapshot());
-    expect(html).toContain('al-005 MD portal blocked on 2-member rule');
-    expect(html).toContain('BP v2.4→v2.5: third-party AI scrubbed');
+    expect(html).toContain('ab-005 vendor portal blocked on a signing rule');
+    expect(html).toContain('Spec v2.4→v2.5: vendor list trimmed');
     expect(html).toContain('Projects cross-pollinate into deeper skills');
     expect(html).toContain('One approval is not blanket commit license.');
-    expect(html).toContain('al-014 corporate bank account awaiting CIMB HQ.');
+    expect(html).toContain('ab-014 supplier contract awaiting legal review.');
     expect(html).toContain(`obsidian://open?path=${encodeURIComponent('/tmp/home/knowledge/memory/2026-06-10.md')}`);
   });
 
@@ -358,7 +513,7 @@ describe('renderDashboardHtml', () => {
     expect(html).toContain('data-page="profile"');
     expect(html).toContain('src="knowledge/user/assets/avatar.jpg"');
     expect(html).toContain('Software engineer and founder with 20+ years of experience.');
-    expect(html).toContain('Full name: Basem Emara');
+    expect(html).toContain('Full name: Alex Chen');
     expect(html).toContain('bio, identity, family');
     expect(html).toContain(`obsidian://open?path=${encodeURIComponent('/tmp/home/knowledge/user/profile.md')}`);
   });
@@ -377,7 +532,7 @@ describe('renderDashboardHtml', () => {
 
   test('daily memory renders as rows with manifest summaries', () => {
     const html = renderDashboardHtml(makeSnapshot());
-    expect(html).toContain('al-016 decided; BP reworked.');
+    expect(html).toContain('ab-016 decided; spec reworked.');
   });
 
   test('persona page renders Kevin from IDENTITY/SOUL, not file names', () => {
@@ -390,7 +545,7 @@ describe('renderDashboardHtml', () => {
 
   test('sessions page lists captured sessions with briefings', () => {
     const html = renderDashboardHtml(makeSnapshot());
-    expect(html).toContain('Morning sync and MDEC portal work');
+    expect(html).toContain('Morning sync and vendor portal work');
     expect(html).toContain('13 turns');
   });
 
@@ -420,6 +575,25 @@ describe('renderDashboardHtml', () => {
     expect(html).toContain('0 databases');
     expect(html).toContain('class="chip db-empty"');
     expect(html).not.toContain('class="chip db-chip"');
+  });
+
+  test('mods tab shows each feature with its commands and tools, and whether the module was seen here', () => {
+    const html = renderDashboardHtml(makeSnapshot());
+    expect(html).toContain('Mods · 1');
+    expect(html).toContain('Stamp commands');
+    expect(html).toContain('/stamp &lt;note&gt;');
+    expect(html).toContain('stamp_stats');
+    expect(html).toContain('Claude Code 9.9.9 or newer');
+    expect(html).toContain('Loaded on this machine, last on 2026-06-10 (v0.1.4).');
+  });
+
+  test('mods evidence says when the module last loaded on an older version, or never', () => {
+    const older = makeSnapshot();
+    older.mods = { ...older.mods, lastSeen: { version: '0.1.3', date: '2026-06-01' } };
+    expect(renderDashboardHtml(older)).toContain('Last loaded on 2026-06-01 on v0.1.3, not yet on v0.1.4.');
+    const never = makeSnapshot();
+    never.mods = { ...never.mods, lastSeen: null };
+    expect(renderDashboardHtml(never)).toContain('Not seen loading on this machine yet.');
   });
 
   test('reflexes carry an info tooltip explaining what each hook does', () => {
@@ -485,6 +659,18 @@ describe('renderDashboardHtml', () => {
     );
   });
 
+  test('a project card links its own focus page when it has one', () => {
+    const base = makeSnapshot();
+    const html = renderDashboardHtml(
+      makeSnapshot({
+        tasks: { ...base.tasks, byProject: [{ ...base.tasks.byProject[0], focus: 'projects/life-os/focus.html' }] }
+      })
+    );
+    expect(html).toContain(
+      `<a href="obsidian://open?path=${encodeURIComponent('/tmp/home/projects/life-os/focus.html')}">Project focus</a>`
+    );
+  });
+
   test('a project card without a roadmap renders no roadmap row', () => {
     const html = renderDashboardHtml(makeSnapshot());
     expect(html).not.toContain('Project roadmap');
@@ -536,7 +722,7 @@ describe('renderDashboardHtml', () => {
     const base = makeSnapshot();
     const html = renderDashboardHtml(
       makeSnapshot({
-        operator: { ...base.operator, name: '<b>Basem</b>' },
+        operator: { ...base.operator, name: '<b>Alex</b>' },
         tasks: {
           ...base.tasks,
           activeList: [taskRef({ title: hostile, blockedBy: '<img src=x onerror=alert(1)>' })],
@@ -546,7 +732,7 @@ describe('renderDashboardHtml', () => {
     );
     expect(html).not.toContain(hostile);
     expect(html).not.toContain('<img src=x');
-    expect(html).not.toContain('<b>Basem</b>');
+    expect(html).not.toContain('<b>Alex</b>');
     expect(html).toContain('Fix &lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; co');
   });
 
@@ -566,7 +752,7 @@ describe('renderDashboardHtml', () => {
 
   test('today carries goals, news, and the commands feed', () => {
     const html = renderDashboardHtml(makeSnapshot());
-    expect(html).toContain('Q3: land MD Status; Q4: first customer');
+    expect(html).toContain('Q3: launch the beta; Q4: first customer');
     expect(html).toContain('href="https://example.com/fable"');
     // Link-less headlines render as plain text, never as empty anchors.
     expect(html).toContain('NEEP Category-I EP salary RM20K/mo confirmed');
@@ -574,9 +760,24 @@ describe('renderDashboardHtml', () => {
     expect(html).toContain('⚡ Commands · 1');
   });
 
-  test('unset goals show the run-the-skill hint', () => {
+  test('unset goals show the playbook that sets them', () => {
     const html = renderDashboardHtml(makeSnapshot());
-    expect(html).toContain('No weekly goals set yet, run the weekly-goals skill.');
+    expect(html).toContain('No goals set for today, run goals day.');
+    expect(html).toContain('No weekly goals set yet, run goals week.');
+  });
+
+  test("today's goals fill the Today card", () => {
+    const html = renderDashboardHtml(
+      makeSnapshot({ goals: { daily: ['Reconciliation signed off'], weekly: [], monthly: [], yearly: [] } })
+    );
+    expect(html).toContain('Today</h3><ul class="plain"><li>Reconciliation signed off</li></ul>');
+    expect(html).not.toContain('No goals set for today');
+  });
+
+  test('a router skill lists its playbooks under its tile', () => {
+    const html = renderDashboardHtml(makeSnapshot());
+    expect(html).toContain('Skills · 2 · 2 playbooks');
+    expect(html).toContain('<div class="tplays"><span class="chip">morning</span><span class="chip">evening</span></div>');
   });
 
   test('today feed spans the last 24h: yesterday in, two days ago out', () => {
@@ -602,7 +803,7 @@ describe('renderDashboardHtml', () => {
             time: '',
             turns: 3,
             cwd: '~/Documents/Agents/Kevin',
-            briefing: '/agent-kevin:quick-pulse',
+            briefing: '/agent-kevin:briefing pulse',
             isCommand: true
           }
         ]
@@ -611,7 +812,7 @@ describe('renderDashboardHtml', () => {
     const today = html.slice(html.indexOf('data-page="today"'), html.indexOf('data-page="tasks"'));
     // The command feed still spans the 24h window: yesterday in, two days ago out.
     expect(today).toContain('/agent-kevin:sync evening');
-    expect(today).not.toContain('/agent-kevin:quick-pulse');
+    expect(today).not.toContain('/agent-kevin:briefing pulse');
     // Feed rows carry timestamps; yesterday's rows wear a stacked day label
     // under the time so times stay column-aligned.
     expect(today).toContain('09:45');
@@ -659,7 +860,7 @@ describe('renderDashboardHtml', () => {
   test('sessions page drops command sessions and groups by day', () => {
     const html = renderDashboardHtml(makeSnapshot());
     const sessions = html.slice(html.indexOf('data-page="sessions"'), html.indexOf('data-page="brain"'));
-    expect(sessions).toContain('Morning sync and MDEC portal work');
+    expect(sessions).toContain('Morning sync and vendor portal work');
     expect(sessions).not.toContain('agent-kevin:sync morning');
     expect(sessions).toContain('13 turns');
   });

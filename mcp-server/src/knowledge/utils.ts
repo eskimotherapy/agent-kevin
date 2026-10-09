@@ -1,9 +1,9 @@
-import { FILES, FOLDERS } from '@/config';
+import { FILES, FOLDERS, KNOWLEDGE } from '@/config';
 import { scrubValues } from '@/shared/env';
 import { createHash } from 'crypto';
-import { readFileSync } from 'fs';
+import { readdirSync, readFileSync } from 'fs';
 import { readdir, readFile, stat } from 'fs/promises';
-import { dirname, relative, resolve } from 'path';
+import { dirname, relative, resolve, sep } from 'path';
 import { fileURLToPath } from 'url';
 
 // ── Hashing ──────────────────────────────────────────────────────────
@@ -62,7 +62,8 @@ export function extractWikilinks(content: string): string[] {
 
 /**
  * Resolvable task identifiers — full slugs (`en-027-provider-error-...`) plus
- * bare IDs (`en-027`) — collected from every `projects/<proj>/tasks/` directory.
+ * bare IDs (`en-027`) — collected from every `projects/<proj>/tasks/` directory
+ * and its `archive/`, where the flywheel moves closed tasks.
  * Not cached: the MCP server is long-lived and tasks are created mid-session, so
  * `checkBrokenLinks` loads this once per run and passes it down.
  */
@@ -74,13 +75,17 @@ export async function loadTaskTargets(): Promise<Set<string>> {
   } catch {
     return targets; // No projects directory — task links simply won't resolve.
   }
+  const taskDirs = projectDirs.flatMap((projectDir) => [
+    resolve(FOLDERS.PROJECTS, projectDir, 'tasks'),
+    resolve(FOLDERS.PROJECTS, projectDir, 'tasks', 'archive')
+  ]);
   await Promise.all(
-    projectDirs.map(async (projectDir) => {
+    taskDirs.map(async (taskDir) => {
       let files: string[];
       try {
-        files = await readdir(resolve(FOLDERS.PROJECTS, projectDir, 'tasks'));
+        files = await readdir(taskDir);
       } catch {
-        return; // Not a project dir, or it has no tasks/ subdir.
+        return; // Not a project dir, or it has no tasks/ (or tasks/archive/) subdir.
       }
       for (const file of files) {
         if (!file.endsWith('.md')) continue;
@@ -99,7 +104,7 @@ export async function loadTaskTargets(): Promise<Set<string>> {
  *  - a knowledge article by direct path (`concepts/foo`, `memory/2026-...`)
  *  - a bare slug in a known knowledge subdir (`service-decomposition` → concepts/)
  *  - a HOME-root doc (`USER`, `SOUL`, `IDENTITY`, `CLAUDE`; leading slash + `.md` tolerated)
- *  - a task file under `projects/<proj>/tasks/` by full slug or bare ID (`en-027`)
+ *  - a task file under `projects/<proj>/tasks/` or its `archive/` by full slug or bare ID (`en-027`)
  *
  * The wiki spans more than `knowledge/` — Obsidian's vault root is HOME, so links
  * legitimately cross into HOME-root docs and the task tree. Resolving only within
@@ -185,6 +190,21 @@ export async function listRawFiles(): Promise<string[]> {
     return [];
   }
 }
+
+/**
+ * Every file in the inbox, inside dropped folders too, skipping dot-paths and OS clutter like `Thumbs.db`.
+ */
+export const listInboxFiles = (): string[] => {
+  try {
+    return readdirSync(FOLDERS.INBOX_RAW, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile() && !KNOWLEDGE.IGNORED_FILES.has(entry.name))
+      .map((entry) => resolve(entry.parentPath, entry.name))
+      .filter((abs) => !relative(FOLDERS.INBOX_RAW, abs).split(sep).some((part) => part.startsWith('.')))
+      .sort();
+  } catch {
+    return [];
+  }
+};
 
 /**
  * Redact secrets from text before it goes anywhere persistent. Three passes:

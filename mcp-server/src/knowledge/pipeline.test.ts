@@ -2,13 +2,15 @@ import { beforeAll, afterAll, describe, expect, test } from 'bun:test';
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
+import { AGENT_SLUG } from '@/config';
+import { LEGACY_RUNTIME_DIR } from '@/shared/naming';
 
 // One hermetic HOME for the whole pipeline, overriding the preload's throwaway home so
 // capture and compile share a tree this file can assert against. `config` resolves paths live,
 // so the ordering no longer matters for paths — but AGENT_TIMEZONE is still read once at config
 // import, so it stays set at module scope, above the dynamic imports below. The compile suite
 // resets state in its own beforeAll to isolate from capture.
-const HOME = mkdtempSync(resolve(tmpdir(), 'kevin-pipeline-'));
+const HOME = mkdtempSync(resolve(tmpdir(), `${AGENT_SLUG}-pipeline-`));
 const PRELOAD_HOME = process.env.AGENT_HOME;
 process.env.AGENT_HOME = HOME;
 process.env.AGENT_TIMEZONE = 'Asia/Kuala_Lumpur';
@@ -26,7 +28,8 @@ let STATE_PATH: string;
 
 beforeAll(async () => {
   mkdirSync(SESSIONS, { recursive: true });
-  mkdirSync(resolve(HOME, '.kevin'), { recursive: true }); // isInitialized() gate — the data dir marks this agent's home
+  mkdirSync(resolve(HOME, `${LEGACY_RUNTIME_DIR}`), { recursive: true });
+  writeFileSync(resolve(HOME, `${LEGACY_RUNTIME_DIR}`, 'version.json'), '{}\n'); // isInitialized() gate — the marker file marks this agent's home
   ({ captureSession } = await import('@/knowledge/session-capture'));
   ({ pickNext, markComplete, getStatus } = await import('@/knowledge/compile'));
   ({ hashBuffer } = await import('@/knowledge/utils'));
@@ -67,7 +70,7 @@ describe('captureSession', () => {
     logPath = result.path;
     expect(result.turns).toBe(8);
     const log = readFileSync(logPath, 'utf-8');
-    expect(log).toContain('[deadbeef]');
+    expect(log).toContain('[deadbeefcafe]');
     expect(log).toContain('turns 1–8');
     expect(log).toContain('message number 1');
     expect(log).toContain('message number 8');
@@ -94,7 +97,7 @@ describe('captureSession', () => {
 
   test('the index tracks the cursor and turn coverage', () => {
     const index = JSON.parse(readFileSync(SESSION_INDEX, 'utf-8'));
-    const rec = index.sessions.deadbeef;
+    const rec = index.sessions.deadbeefcafe;
     expect(rec.captured_turns).toBe(12);
     expect(rec.blocks).toEqual([{ date: rec.last_seen, from: 1, to: 12 }]);
     expect(rec.briefing.length).toBeGreaterThan(0);
@@ -102,17 +105,16 @@ describe('captureSession', () => {
 
   test('concurrent captures of the same new session write exactly one block (mutex)', async () => {
     writeTranscript(8);
-    const fire = () =>
-      captureSession({ transcriptPath, cwd: HOME, sessionId: 'racer123beef', mode: 'session-end' });
+    const fire = () => captureSession({ transcriptPath, cwd: HOME, sessionId: 'racer123beef', mode: 'session-end' });
     const results = await Promise.all([fire(), fire()]);
     // Exactly one writes; the serialized loser sees the cursor and skips.
     expect(results.filter((r) => r.saved).length).toBe(1);
     expect(results.filter((r) => !r.saved && r.reason === 'no-new-turns').length).toBe(1);
     const log = readFileSync(logPath, 'utf-8');
-    expect(log.match(/\[racer123\]/g)).toHaveLength(1);
+    expect(log.match(/\[racer123beef\]/g)).toHaveLength(1);
     const index = JSON.parse(readFileSync(SESSION_INDEX, 'utf-8'));
-    expect(index.sessions.racer123.captured_turns).toBe(8);
-    expect(index.sessions.racer123.blocks).toHaveLength(1);
+    expect(index.sessions.racer123beef.captured_turns).toBe(8);
+    expect(index.sessions.racer123beef.blocks).toHaveLength(1);
   });
 });
 

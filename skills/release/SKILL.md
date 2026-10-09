@@ -5,7 +5,11 @@ disable-model-invocation: true
 allowed-tools: Bash, Read, Write, Edit
 ---
 
+> Operator-invoked only. Run this when the operator named this skill, or when a skill the operator invoked calls for it as a documented step; otherwise stop and ask before doing anything. Claude Code enforces this through the frontmatter above, Codex through `agents/openai.yaml`; this line is the backstop for any host that reads neither.
+
 # Release — cut a versioned plugin release
+
+> **Plugin root.** Claude Code fills in `CLAUDE_PLUGIN_ROOT`; Codex leaves it unset. Under Codex, read every `CLAUDE_PLUGIN_ROOT` path in this skill and its playbooks as this skill's base directory two levels up (the `<skill>` block's `<path>`).
 
 Maintainer tool. Produces the **contract** that `/agent-kevin:upgrade` consumes:
 a bumped `plugin.json` version + a `CHANGELOG.md` entry whose `### Upgrade` block
@@ -68,7 +72,8 @@ git diff --stat $RANGE -- templates/
 
 For each changed `templates/<file>`, emit `` `template/<file>: <severity>` ``. Propose
 severity, let the maintainer confirm/override:
-- `templates/CLAUDE.md` → **mandatory** (the operating manual is plugin-owned).
+- `templates/AGENTS.md`, `templates/CLAUDE.md` → **mandatory** (the operating manual and its
+  Claude Code bridge are plugin-owned).
 - `templates/SOUL.md`, `templates/IDENTITY.md` → **optional** (character files the
   operator personalizes) unless the change is functional, then mandatory.
   **Exception: a change confined to `IDENTITY.md`'s preamble or `## Who` reaches new
@@ -77,6 +82,13 @@ severity, let the maintainer confirm/override:
   it `optional` would silently ship it nowhere.
 - new `templates/rules/<x>.md`, new `templates/knowledge/concepts/<x>.md` → **additive**
   (emit as `` `file: additive` `` with the HOME destination path).
+  **Exception: a pack-gated rule is never additive.** `templates/rules/xcode.md` and
+  `xcode-project.md` belong to the Xcode pack and are seeded by `configure-skills` §A.2f
+  when the operator activates it, not by init and not by upgrade. Classifying one of them
+  additive would push it into every home, including homes with no Xcode and no macOS — and
+  `xcode.md` has no `paths:` frontmatter, so it would load unconditionally in every session
+  there. Emit pack-gated rules as `` `manual: optional` `` naming the pack instead.
+  `templates/repo/*.md` are repo scaffolds, never copied into a HOME: `none`.
 
 **Settings** — do new MCP tools or skills need `permissions.allow` entries?
 
@@ -147,8 +159,9 @@ concrete target — e.g. if `plugin.json` is `0.2.2`, the options read `patch �
 Recommend the bump that matches the change magnitude from Steps 1–2 (put it first, label
 it "(Recommended)"), but the maintainer's choice wins.
 
-Then bump `.claude-plugin/plugin.json` `version` to the chosen (or determined) value (edit
-that one field).
+Then bump `version` in both manifests, `.claude-plugin/plugin.json` and
+`.codex-plugin/plugin.json`, to the chosen (or determined) value (edit that one field in
+each; `mcp-server/src/manifests.test.ts` fails when they drift).
 
 > Note: `mcp-server/package.json` carries its own, separate `version` that is not used
 > for plugin versioning and has drifted — leave it unless the maintainer asks to sync it.
@@ -173,7 +186,7 @@ Prepend a new entry **below** the `<!-- Add new releases below this line -->` ma
 ### Upgrade
 - `deps: required` — new dep `foo`; run bun install in mcp-server.
 - `settings: mandatory` — add permission `Skill(agent-kevin:foo)`.
-- `template/CLAUDE.md: mandatory` — new "X" section.
+- `template/AGENTS.md: mandatory` — new "X" section.
 ```
 
 Use today's date (`date +%Y-%m-%d`). Omit empty Added/Changed/Fixed groups. The Upgrade
@@ -186,7 +199,7 @@ The version + CHANGELOG edits are made, but **nothing in git has run yet**. Show
 maintainer the full diff to be committed:
 
 ```bash
-git --no-pager diff -- .claude-plugin/plugin.json CHANGELOG.md
+git --no-pager diff -- .claude-plugin/plugin.json .codex-plugin/plugin.json CHANGELOG.md
 git status --short
 ```
 
@@ -201,11 +214,15 @@ rule). Offer exactly these options:
 ("Other" lets the maintainer abort or hand-tune.) Then run **only** the chosen subset:
 
 ```bash
-git add .claude-plugin/plugin.json CHANGELOG.md   # + any release-scoped files
+git add .claude-plugin/plugin.json .codex-plugin/plugin.json CHANGELOG.md   # + any release-scoped files
 git commit -m "Release vX.Y.Z"
 git tag -a vX.Y.Z -m "vX.Y.Z"      # commit+tag and above only
 git push && git push --tags        # push option only
 ```
+
+A pushed tag never moves. If `vX.Y.Z` already exists on the remote, leave it where it is:
+never `git tag -f`, delete and re-create, or force-push a tag. Later commits ride into the next
+release's range.
 
 ## Step 6 — Hand off
 
@@ -218,10 +235,25 @@ Remind the maintainer of the consumer upgrade path so it can go in release notes
 /agent-kevin:upgrade
 ```
 
+And for a home run from Codex. The plugin installs into a version-pinned cache, so `upgrade`
+regenerates the home's wiring and asks for a hook re-trust. `codex plugin marketplace upgrade`
+refreshes Git marketplaces only, so a local checkout is re-added instead:
+
+```
+# from the agentlayer marketplace:
+codex plugin marketplace upgrade agentlayer
+codex plugin add agent-kevin@agentlayer
+# from a local checkout (agentdev-kevin), after git pull:
+codex plugin remove agent-kevin@agentdev-kevin
+codex plugin add agent-kevin@agentdev-kevin
+# start a new Codex session from the home, then:
+$upgrade
+```
+
 ## Notes
 
 - The dashboard's Changelog tab + the "upgrade available" badge read `CHANGELOG.md`
-  and the consumer's `.kevin/version.json` automatically — no extra step here.
+  and the consumer's `.state/version.json` automatically — no extra step here.
 - Tags are the source of truth for "last release" once they exist; keep tagging every
   release so future `git log` ranges stay accurate.
 - This skill is producer-only and slash-invoked. Consumers never run it.
