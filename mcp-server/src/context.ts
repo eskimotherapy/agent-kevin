@@ -7,8 +7,8 @@
  * under) AGENT_HOME.
  *
  * This hook only injects what CC can't know from files alone: today's date in
- * the user's timezone, the tail of yesterday's session log for continuity, and
- * recent git activity. Caps at ~10KB per CC's hook limit, but usually fits in
+ * the user's timezone, the tail of yesterday's session log for continuity, today's
+ * and pinned reports, and recent git activity. Caps at ~10KB per CC's hook limit, but usually fits in
  * a few KB.
  */
 import {
@@ -18,28 +18,30 @@ import {
   FILES,
   FOLDERS,
   HOME_TIMEZONE,
-  operatingManualPath,
   PLUGIN_NAME,
   PLUGIN_VERSION,
+  SUBSCRIPTION_MARKER,
   TIMEZONE
 } from '@/config';
 import { followMove, historyStatus, restorePointer } from '@/home/history';
-import { checkHosts, hostIssues, requiredHosts } from '@/hosts';
+import { checkHosts, hostIssues, requiredHosts, type HostName } from '@/hosts';
 import type { Notice, NoticeFact, NoticeLevel } from '@/notices/notices';
 import { collectNotices } from '@/notices/notices';
 import { agentDisplayName } from '@/shared/agent-name';
 import { ANSI, paint } from '@/shared/banner';
+import { env } from '@/shared/env';
 import { readCadence } from '@/shared/cadence';
 import { log as baseLog } from '@/shared/log';
-import { LEGACY_RUNTIME_DIR, RUNTIME_DIR } from '@/shared/naming';
 import { isInside } from '@/shared/paths';
+import { readText, readTextAsync } from '@/shared/text';
 import { countOf } from '@/shared/utils';
+import { livePins } from '@/status/surfaces';
 import { statusLineDrift } from '@/statusline/setting';
 import { getUpgradeStatus } from '@/version';
 import { execSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { basename, resolve } from 'node:path';
+import { basename, relative, resolve, sep } from 'node:path';
 import { FIRST_SESSION_HEADER_RE, SESSION_BLOCK_SEPARATOR_RE, TRAILING_SEPARATOR_RE } from './knowledge/session-format';
 
 const log = baseLog.session.with('context');
@@ -144,11 +146,11 @@ interface ReportsResult {
  * index file is the source of truth — written transactionally by `writeReport`
  * alongside each report file, so it's always current.
  */
-async function todaysReports(maxBytes: number): Promise<ReportsResult> {
+export async function todaysReports(maxBytes: number): Promise<ReportsResult> {
   const today = new Date().toLocaleDateString('sv-SE', { timeZone: TIMEZONE });
   let raw: string;
   try {
-    raw = await readFile(FILES.REPORTS_INDEX, 'utf-8');
+    raw = await readTextAsync(FILES.REPORTS_INDEX);
   } catch {
     return {
       content: null,
@@ -191,7 +193,9 @@ async function todaysReports(maxBytes: number): Promise<ReportsResult> {
 
   let body = sectionLines.join('\n');
   if (body.length > maxBytes) {
-    body = `${body.slice(0, maxBytes).trimEnd()}\n…(see reports/index.md)`;
+    // Cut at the last whole entry: a half link points at a file that isn't there.
+    const lastBreak = body.lastIndexOf('\n', maxBytes);
+    body = lastBreak > 0 ? `${body.slice(0, lastBreak).trimEnd()}\n…(see reports/index.md)` : '…(see reports/index.md)';
   }
 
   return {
@@ -203,6 +207,21 @@ async function todaysReports(maxBytes: number): Promise<ReportsResult> {
       note: `${sectionLines.filter((line) => line.startsWith('- ')).length} entries`
     }
   };
+}
+
+/** The reports the operator pinned to the dashboard, as HOME-relative paths. A pin whose file is
+ *  gone is left out; the brain audit flags it. No pins is a choice, so it reads `off`. */
+export function pinnedReports(maxPins: number): ReportsResult {
+  const pins = livePins();
+  if (pins.length === 0) {
+    return { content: null, entry: { label: 'pinned reports', status: 'off', bytes: 0, note: 'none pinned' } };
+  }
+  const lines = pins
+    .slice(0, maxPins)
+    .map((pin) => `- ${pin.icon ? `${pin.icon} ` : ''}${pin.title} — ${relative(FOLDERS.HOME, pin.path).split(sep).join('/')}`);
+  const more = pins.length > maxPins ? `\n…${pins.length - maxPins} more in reports/pinned.md` : '';
+  const body = `The operator pinned these to the dashboard (reports/pinned.md); read one when the work touches it.\n${lines.join('\n')}${more}`;
+  return { content: body, entry: { label: 'pinned reports', status: 'loaded', bytes: body.length, note: countOf(pins.length, 'pin') } };
 }
 
 const formatKB = (bytes: number) => `${(bytes / 1024).toFixed(1)}KB`;
@@ -240,7 +259,12 @@ const welcomePart = (): string =>
     'If that first message is a concrete task, do the task, then run the welcome at the end of the same turn.'
   ].join('\n');
 
-function renderBanner(entries: ManifestEntry[], contextBytes: number, notices: readonly Notice[]): string {
+function renderBanner(
+  entries: ManifestEntry[],
+  contextBytes: number,
+  notices: readonly Notice[],
+  subscription: string | null
+): string {
   const labelWidth = Math.max(...entries.map((e) => e.label.length), 12);
   const sizeWidth = Math.max(...entries.map((e) => formatKB(e.bytes).length));
   const lines = entries.map((e) => {
@@ -258,6 +282,9 @@ function renderBanner(entries: ManifestEntry[], contextBytes: number, notices: r
   head.splice(1, 0, ...notices.map(noticeLine));
   if (welcomePending()) {
     head.splice(1, 0, "  👋 Welcome:   first session, say hi and I'll suggest where to start");
+  }
+  if (subscription) {
+    head.splice(1, 0, `  ⚠️ Billing:   ${subscription}`);
   }
   return [...head, ...lines].join('\n');
 }
@@ -325,7 +352,8 @@ interface GatheredContext {
 
 /**
  * Gather the dynamic SessionStart context once: today's date, last-session
- * tail, today's reports, and recent git activity across the tracked repos.
+ * tail, today's reports, pinned reports, recent git activity across the tracked
+ * repos, and a warning for each home check that fails.
  * Shared by `assembleContext` (which renders the hook payload) and
  * `contextManifest` (which exposes the structured manifest for the status
  * screen) so the two never drift.
@@ -333,6 +361,7 @@ interface GatheredContext {
 async function gatherContext(restoredHistory = false): Promise<GatheredContext> {
   const tail = await lastSessionTail(CONTEXT.SESSION_TAIL_BYTES);
   const reports = await todaysReports(CONTEXT.REPORTS_BYTES);
+  const pinned = pinnedReports(CONTEXT.MAX_PINS);
 
   const dateStr = new Date().toLocaleDateString('en-US', {
     weekday: 'long',
@@ -369,6 +398,7 @@ async function gatherContext(restoredHistory = false): Promise<GatheredContext> 
   const entries: ManifestEntry[] = [
     tail.entry,
     reports.entry,
+    pinned.entry,
     ...(knowledgeGit ? [homeHistoryLane(knowledgeGit, restoredHistory)] : []),
     ...extraGit
   ];
@@ -378,6 +408,7 @@ async function gatherContext(restoredHistory = false): Promise<GatheredContext> 
   if (welcomePending()) parts.push(welcomePart());
   if (tail.content) parts.push(`## Last Session Memory (archived — not this conversation)\n\n${tail.content}`);
   if (reports.content) parts.push(`## Today's Reports\n\n${reports.content}`);
+  if (pinned.content) parts.push(`## Pinned\n\n${pinned.content}`);
 
   const gitSections = gitLogs
     .filter((log) => log.output)
@@ -423,23 +454,6 @@ async function gatherContext(restoredHistory = false): Promise<GatheredContext> 
     );
   }
 
-  // A session still on the pre-0.7.0 plugin writes to the legacy folder after the upgrade moved it.
-  if (basename(FOLDERS.DATA) === RUNTIME_DIR && existsSync(resolve(FOLDERS.HOME, LEGACY_RUNTIME_DIR))) {
-    entries.push({ label: 'data folder', status: 'unavailable', bytes: 0, note: `${LEGACY_RUNTIME_DIR}/ is back` });
-    parts.push(
-      [
-        '## ⚠️ Two data folders',
-        '',
-        `\`${LEGACY_RUNTIME_DIR}/\` exists beside \`${RUNTIME_DIR}/\`, which is the one in use. A session still running the`,
-        'plugin from before the move wrote there after the upgrade, so whatever it saved (often the compile',
-        'cursor `knowledge.json` or `cadence.json`) is not being read.',
-        '',
-        `**Report this to the operator.** They close that session, compare what is in \`${LEGACY_RUNTIME_DIR}/\`, and`,
-        `move anything newer into \`${RUNTIME_DIR}/\` before removing it. Do not move or delete it yourself.`
-      ].join('\n')
-    );
-  }
-
   // A due upgrade re-points the footer itself, and the banner's upgrade line already says to run it.
   const statusLine =
     getUpgradeStatus().state === 'current'
@@ -478,6 +492,14 @@ async function gatherContext(restoredHistory = false): Promise<GatheredContext> 
 }
 
 /**
+ * A home with its own Claude subscription file, in a session that didn't start with it, bills the default login.
+ */
+export const subscriptionIssue = (hasSubscription: boolean, marker: string | undefined): string | null =>
+  hasSubscription && marker !== '1'
+    ? 'started with "claude" instead of "agent", so it bills your default login. /exit, then run "agent".'
+    : null;
+
+/**
  * Scaffold placeholders left unresolved in the home's identity files.
  *
  * `init` and `upgrade` substitute `{{TOKEN}}` when they write these, and both
@@ -491,10 +513,10 @@ async function gatherContext(restoredHistory = false): Promise<GatheredContext> 
  * a token added later is caught without anyone remembering to update this.
  */
 const unresolvedPlaceholders = (): string[] => {
-  const files = [operatingManualPath(), FILES.CLAUDE, FILES.SOUL, FILES.IDENTITY, FILES.USER];
+  const files = [FILES.AGENTS, FILES.CLAUDE, FILES.SOUL, FILES.IDENTITY, FILES.USER];
   return files.flatMap((file) => {
     try {
-      const found = [...readFileSync(file, 'utf-8').matchAll(/\{\{[A-Z][A-Z0-9_]*\}\}/g)].map((match) => match[0]);
+      const found = [...readText(file).matchAll(/\{\{[A-Z][A-Z0-9_]*\}\}/g)].map((match) => match[0]);
       return found.length > 0 ? [`${basename(file)}: ${[...new Set(found)].join(', ')}`] : [];
     } catch {
       return []; // absent file — normal (the bridge before migration, USER.md pre-init)
@@ -503,48 +525,54 @@ const unresolvedPlaceholders = (): string[] => {
 };
 
 /**
- * Layout states the 0.4.0 manual migration can leave behind when interrupted, or an
- * operator can create by hand — each one means Claude Code loads the wrong thing at
- * session start, so it is worth a line in the banner every session until fixed.
+ * A missing Claude Code bridge means Claude Code loads neither the manual nor the identity
+ * stack, so it is worth a line in the banner every session until fixed.
  */
-const manualLayoutIssues = (): string[] => {
-  if (!existsSync(FILES.AGENTS)) return [];
-  const issues: string[] = [];
-  if (!existsSync(FILES.CLAUDE)) {
-    issues.push(
-      `\`.claude/CLAUDE.md\` is missing, so Claude Code loads neither the manual nor the identity stack — run \`/${PLUGIN_NAME}:upgrade\` to write the bridge`
-    );
-  }
-  try {
-    if (/^## Memory Routing\s*$/m.test(readFileSync(FILES.CLAUDE_ROOT, 'utf-8'))) {
-      issues.push(
-        `the root \`CLAUDE.md\` is still the pre-0.4.0 operating manual, so the manual loads twice — run \`/${PLUGIN_NAME}:upgrade\` to move it aside`
-      );
-    }
-  } catch {
-    // no root CLAUDE.md — the normal state
-  }
-  return issues;
-};
+const manualLayoutIssues = (): string[] =>
+  existsSync(FILES.AGENTS) && !existsSync(FILES.CLAUDE)
+    ? [
+        `\`.claude/CLAUDE.md\` is missing, so Claude Code loads neither the manual nor the identity stack — run \`/${PLUGIN_NAME}:upgrade\` to write the bridge`
+      ]
+    : [];
 
 /**
  * `promptRow: true` when a prompt row draws nudges and alerts, so the banner keeps only hints.
  */
-export async function assembleContext({ promptRow = false }: { promptRow?: boolean } = {}): Promise<AssembledContext> {
+export async function assembleContext({
+  promptRow = false,
+  host
+}: {
+  promptRow?: boolean;
+  host: HostName;
+}): Promise<AssembledContext> {
   // Started first so its file reads overlap the git calls gathering does.
   const pendingNotices = collectNotices().catch((err: unknown) => {
     log.error('notices skipped', err);
     return [];
   });
-  const { entries, parts } = await gatherContext(healHistoryLink());
+  const gathered = await gatherContext(healHistoryLink());
+  const subscription =
+    host === 'claude'
+      ? subscriptionIssue(existsSync(FILES.CLAUDE_SUBSCRIPTION), env(SUBSCRIPTION_MARKER))
+      : null;
+  const { entries } = gathered;
+  // Right after `## Today`, so the size cap below never cuts it.
+  const [today, ...rest] = gathered.parts;
+  const parts = subscription
+    ? [
+        today,
+        `## ⚠️ Claude subscription\n\nThis agent has its own Claude subscription, but this session ${subscription} If the operator did start with "agent", \`.state/secrets/.env.claude.json\` is missing \`"${SUBSCRIPTION_MARKER}": "1"\` in its \`env\`.\n\n**Report this to the operator before anything else**: every turn until they restart bills the wrong account.`,
+        ...rest
+      ]
+    : gathered.parts;
 
   let context = parts.join('\n\n---\n\n');
   if (context.length > CONTEXT.MAX_CHARS) {
     context = context.slice(0, CONTEXT.MAX_CHARS) + '\n\n...(truncated)';
   }
   const notices = (await pendingNotices).filter((notice) => !promptRow || notice.level === 'hint');
-  const banner = renderBanner(entries, context.length, notices);
-  const hasIssues = entries.some((entry) => entry.status !== 'loaded' && entry.status !== 'off');
+  const banner = renderBanner(entries, context.length, notices, subscription);
+  const hasIssues = subscription !== null || entries.some((entry) => entry.status !== 'loaded' && entry.status !== 'off');
   return { context, banner, hasIssues };
 }
 

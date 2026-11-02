@@ -2,28 +2,14 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
-import {
-  LEGACY_RUNTIME_DIR,
-  RUNTIME_DIR,
-  agentEnvPrefix,
-  agentKeyName,
-  dataDirOf,
-  ownDataDir,
-  pluginName
-} from './naming';
+import { RUNTIME_DIR, dataDirOf, legacyEnvPrefix, ownDataDir, pluginName } from './naming';
 
-describe('agentEnvPrefix', () => {
-  // The fork seam, asserted in one place — every other test builds key names
+describe('legacyEnvPrefix', () => {
+  // The fork seam, asserted in one place — every other test builds legacy key names
   // from the prefix and the runtime dir from the constant, so a fork updates
   // these lines and nothing else.
   test('derives KEVIN_ from this plugin manifest (agent-kevin)', () => {
-    expect(agentEnvPrefix()).toBe('KEVIN_');
-    expect(agentKeyName('CODE_PATH')).toBe('KEVIN_CODE_PATH');
-  });
-
-  test("this agent's data dir is .state, moved from .kevin", () => {
-    expect(RUNTIME_DIR).toBe('.state');
-    expect(LEGACY_RUNTIME_DIR).toBe('.kevin');
+    expect(legacyEnvPrefix()).toBe('KEVIN_');
   });
 });
 
@@ -54,21 +40,13 @@ describe('ownDataDir', () => {
     expect(ownDataDir(homeWith({ [RUNTIME_DIR]: other }))).toBeUndefined();
   });
 
-  test('a legacy dir counts recorded or not, but never when it records another plugin', () => {
-    const legacyHome = homeWith({ [LEGACY_RUNTIME_DIR]: unrecorded });
-    expect(ownDataDir(legacyHome)).toBe(resolve(legacyHome, LEGACY_RUNTIME_DIR));
-    expect(ownDataDir(homeWith({ [LEGACY_RUNTIME_DIR]: ours }))).toBeDefined();
-    expect(ownDataDir(homeWith({ [LEGACY_RUNTIME_DIR]: other }))).toBeUndefined();
+  // A home that never ran the 0.7.0 upgrade is not recognised, even when its old folder records this plugin.
+  test('the pre-0.7.0 agent-named folder never counts', () => {
+    expect(ownDataDir(homeWith({ [`.${pluginName().replace(/^agent-/, '')}`]: ours }))).toBeUndefined();
   });
 
-  test('.state wins over a legacy dir left beside it', () => {
-    const home = homeWith({ [RUNTIME_DIR]: ours, [LEGACY_RUNTIME_DIR]: unrecorded });
-    expect(ownDataDir(home)).toBe(resolve(home, RUNTIME_DIR));
-  });
-
-  test('a home not yet moved keeps its legacy dir even beside a foreign .state', () => {
-    const home = homeWith({ [RUNTIME_DIR]: other, [LEGACY_RUNTIME_DIR]: unrecorded });
-    expect(dataDirOf(home)).toBe(resolve(home, LEGACY_RUNTIME_DIR));
+  test('an empty plugin record is no record', () => {
+    expect(ownDataDir(homeWith({ [RUNTIME_DIR]: JSON.stringify({ plugin: '' }) }))).toBeUndefined();
   });
 
   test('a home with no data dir yet writes to .state', () => {

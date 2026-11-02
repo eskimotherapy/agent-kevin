@@ -163,4 +163,64 @@ describe('brain-audit', () => {
     ]);
     expect(audit.counts.oldCaptureFiles).toBe(3);
   });
+
+  test('a pin to a missing file or a folder is always reported as broken, and a surface is stale from 60 days untouched until kept unchanged', () => {
+    const { write, run, age } = home();
+    write('roadmap.html', 'roadmap');
+    write('projects/acme/dashboard.html', 'dashboard');
+    write('reports/plans/old.md', 'old pin');
+    write('reports/plans/kept.md', 'kept pin');
+    write('reports/plans/fresh.md', 'fresh pin');
+    ['roadmap.html', 'projects/acme/dashboard.html', 'reports/plans/old.md', 'reports/plans/kept.md'].forEach((rel) =>
+      age(rel, 61)
+    );
+    write(
+      'reports/pinned.md',
+      '# Pinned\n\n- [Old](plans/old.md)\n- [Kept](plans/kept.md)\n- [Fresh](plans/fresh.md)\n- [Gone](plans/gone.html)\n- [Folder](plans)\n- [Roadmap](../roadmap.html)\n'
+    );
+    write(
+      join(RUNTIME_DIR, 'review.json'),
+      JSON.stringify({
+        asked: { 'surface:reports/plans/kept.md': { date: daysAgo(10), answer: 'keep', hash: hashBuffer('kept pin') } }
+      })
+    );
+    const audit = run();
+    expect(audit.surfaces.broken).toEqual([
+      { key: 'pin:reports/pinned.md#plans/gone.html', title: 'Gone', href: 'plans/gone.html', pinnedIn: 'reports/pinned.md' },
+      { key: 'pin:reports/pinned.md#plans', title: 'Folder', href: 'plans', pinnedIn: 'reports/pinned.md' }
+    ]);
+    expect(audit.surfaces.stale.map((row: { key: string; kind: string }) => [row.key, row.kind])).toEqual([
+      ['surface:roadmap.html', 'roadmap'],
+      ['surface:projects/acme/dashboard.html', 'dashboard'],
+      ['surface:reports/plans/old.md', 'pin']
+    ]);
+    expect(audit.counts).toMatchObject({ brokenPins: 2, staleSurfaces: 3 });
+
+    write('reports/plans/kept.md', 'kept pin, rewritten');
+    age('reports/plans/kept.md', 61);
+    expect(run().surfaces.stale.map((row: { key: string }) => row.key)).toContain('surface:reports/plans/kept.md');
+  });
+
+  test("a project README's pins are audited too, and a file pinned twice is asked about once", () => {
+    const { write, run, age } = home();
+    write('projects/acme/tasks/.keep', '');
+    write('projects/acme/research.md', 'research');
+    write('reports/plans/old.md', 'old pin');
+    ['projects/acme/research.md', 'reports/plans/old.md'].forEach((rel) => age(rel, 61));
+    write('reports/pinned.md', '# Pinned\n\n- [Old](plans/old.md)\n');
+    write(
+      'projects/acme/README.md',
+      '# Acme\n\n## Pinned\n\n- [Old](../../reports/plans/old.md)\n- [Research](research.md)\n- [Gone](gone.md)\n'
+    );
+    const audit = run();
+    expect(audit.surfaces.broken).toEqual([
+      { key: 'pin:projects/acme/README.md#gone.md', title: 'Gone', href: 'gone.md', pinnedIn: 'projects/acme/README.md' }
+    ]);
+    expect(
+      audit.surfaces.stale.map((row: { key: string; pinnedIn: string }) => [row.key, row.pinnedIn])
+    ).toEqual([
+      ['surface:reports/plans/old.md', 'reports/pinned.md'],
+      ['surface:projects/acme/research.md', 'projects/acme/README.md']
+    ]);
+  });
 });

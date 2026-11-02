@@ -14,9 +14,18 @@
  * settings.local.json, and secret key NAMES come back as a fill-this checklist
  * (the store is ensured to exist; its contents are never read or written).
  */
-import { FOLDERS, operatingManualPath, PLUGIN_NAME } from '@/config';
-import { CREDENTIAL_KEY_RE, MANUAL_SEED_PATH, type SeedManifest, sha256, validateSeedPath } from '@/seed/format';
+import { FOLDERS, PLUGIN_NAME } from '@/config';
+import {
+  CREDENTIAL_KEY_RE,
+  HOME_PLACEHOLDER,
+  MANUAL_SEED_PATH,
+  type SeedAudience,
+  type SeedManifest,
+  sha256,
+  validateSeedPath
+} from '@/seed/format';
 import { migrateGrants } from '@/shared/retired-skills';
+import { readText } from '@/shared/text';
 import { execFileSync } from 'node:child_process';
 import {
   appendFileSync,
@@ -44,6 +53,8 @@ export interface SeedImportOptions {
 
 export interface SeedImportResult {
   agentName: string;
+  /** `teammate` when the bundle doesn't say: only an exporter's explicit `self` vouches for personal rules in the identity files. */
+  audience: SeedAudience;
   dryRun: boolean;
   written: string[];
   /** Existing files that differ from the bundle and were left untouched (re-run with overwrite after review). */
@@ -52,7 +63,7 @@ export interface SeedImportResult {
   unchanged: string[];
   /** The manual's home-relative path when the overlay section was appended to it rather than written fresh. */
   appended: string[];
-  permissionsAdded: { allow: string[]; ask: string[] };
+  permissionsAdded: { allow: string[]; ask: string[]; deny: string[] };
   mcpServersAdded: string[];
   /** MCP server names already present locally — never clobbered. */
   mcpServersSkipped: string[];
@@ -69,12 +80,25 @@ const writeJson = (path: string, value: Record<string, unknown>): void => {
   writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
 };
 
-const unzip = (bundlePath: string, destination: string): void => {
+/** A zipinfo line whose mode starts with `l`; the entry name follows the seven columns after the mode. */
+const SYMLINK_ENTRY = /^l\S*\s+(?:\S+\s+){7}(.+)$/;
+
+const runUnzip = (bundlePath: string, args: string[]): string => {
   try {
-    execFileSync('unzip', ['-q', bundlePath, '-d', destination], { stdio: 'ignore' });
+    return execFileSync('unzip', args, { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'] });
   } catch (cause) {
     throw new Error(`could not unzip seed bundle at ${bundlePath} — is it a valid zip?`, { cause });
   }
+};
+
+const unzip = (bundlePath: string, destination: string): void => {
+  // Refused from the listing, before extraction: macOS's unzip fails the whole extraction on a symlink entry.
+  const symlink = runUnzip(bundlePath, ['-Z', bundlePath])
+    .split('\n')
+    .map((line) => SYMLINK_ENTRY.exec(line)?.[1])
+    .find((name) => name !== undefined);
+  if (symlink !== undefined) throw new Error(`payload is not a regular file: ${symlink.replace(/^files\//, '')}`);
+  runUnzip(bundlePath, ['-q', bundlePath, '-d', destination]);
 };
 
 const parseManifest = (stagingDir: string): SeedManifest => {
@@ -130,14 +154,13 @@ export const importSeed = (options: SeedImportOptions): SeedImportResult => {
       // The manual overlay composes with what the recipient's init wrote — append, never
       // replace. Upgrade's template reconciliation preserves operator additions, so the
       // appended section rides along like any hand-written customization. A re-import of
-      // the same bundle is a no-op: the section is already in the file. It lands on the
-      // manual the home actually has, including one not yet moved to AGENTS.md.
+      // the same bundle is a no-op: the section is already in the file.
       if (file.path === MANUAL_SEED_PATH) {
-        const manual = operatingManualPath();
+        const manual = resolve(home, MANUAL_SEED_PATH);
         const manualRel = relative(home, manual).split(/[\\/]/).join('/');
-        const section = readFileSync(source, 'utf-8');
+        const section = readText(source);
         if (existsSync(manual)) {
-          if (readFileSync(manual, 'utf-8').includes(section)) {
+          if (readText(manual).includes(section)) {
             unchanged.push(manualRel);
             continue;
           }
@@ -173,7 +196,7 @@ export const importSeed = (options: SeedImportOptions): SeedImportResult => {
     const settingsPath = resolve(home, '.claude', 'settings.json');
     const settings = readJson(settingsPath);
     const permissions = (settings.permissions ?? {}) as Record<string, string[]>;
-    const mergeGrants = (list: 'allow' | 'ask'): string[] => {
+    const mergeGrants = (list: 'allow' | 'ask' | 'deny'): string[] => {
       // A bundle from an older release names retired skills; grant their successors instead.
       const incoming = migrateGrants(manifest.permissions?.[list] ?? [], PLUGIN_NAME);
       const current = permissions[list] ?? [];
@@ -181,8 +204,8 @@ export const importSeed = (options: SeedImportOptions): SeedImportResult => {
       if (added.length > 0) permissions[list] = [...current, ...added].sort();
       return added;
     };
-    const permissionsAdded = { allow: mergeGrants('allow'), ask: mergeGrants('ask') };
-    if (!dryRun && (permissionsAdded.allow.length > 0 || permissionsAdded.ask.length > 0)) {
+    const permissionsAdded = { allow: mergeGrants('allow'), ask: mergeGrants('ask'), deny: mergeGrants('deny') };
+    if (!dryRun && Object.values(permissionsAdded).some((added) => added.length > 0)) {
       settings.permissions = permissions;
       writeJson(settingsPath, settings);
     }
@@ -198,7 +221,9 @@ export const importSeed = (options: SeedImportOptions): SeedImportResult => {
         mcpServersSkipped.push(name);
         continue;
       }
-      servers[name] = entry;
+      // JSON-escape the path so it lands inside the entry's strings intact.
+      const homeInJson = JSON.stringify(home).slice(1, -1);
+      servers[name] = JSON.parse(JSON.stringify(entry).replaceAll(HOME_PLACEHOLDER, homeInJson)) as unknown;
       mcpServersAdded.push(name);
     }
     if (!dryRun && mcpServersAdded.length > 0) {
@@ -237,6 +262,7 @@ export const importSeed = (options: SeedImportOptions): SeedImportResult => {
 
     return {
       agentName: manifest.agentName,
+      audience: manifest.audience === 'self' ? 'self' : 'teammate',
       dryRun,
       written,
       conflicts,

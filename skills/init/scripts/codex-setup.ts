@@ -12,17 +12,17 @@
  * files. The posture is read from the home's Claude settings so the two hosts never
  * drift: the runtime secrets store is denied, the code path and additional directories
  * become workspace roots with `.git` writable, and every `permissions.ask` shell pattern
- * becomes a rule that prompts. An MCP server a pack registered in the home's `.mcp.json`
- * (the Xcode pack's `xcode`) is mirrored into its own `[mcp_servers.<name>]` table, owned
- * the same way, so a pack activated before Codex was wired still reaches it and a
- * deconfigured one leaves. The config also carries the footer status line a Codex
- * session shows from the home (model, directory, branch, approval mode, context used),
- * set when absent. Only the agent's own entries and tables are replaced: the
- * operator's other hooks, MCP servers, rules files, and settings survive; a file that does
- * not parse, or one whose other settings would not survive the rewrite in meaning, is left
- * alone. The hook commands carry the home as a `--home=` argument rather than an env
- * prefix, double-quoted, so the same line parses under sh and under the PowerShell Codex
- * uses on Windows.
+ * becomes a rule that prompts, as does every MCP tool it names, through that tool's `approval_mode`. An MCP server a pack registered in the home's `.mcp.json`
+ * (the Xcode pack's `xcode`), or one Claude has approved there, is mirrored into its own
+ * `[mcp_servers.<name>]` table, owned the same way, so a server set up before Codex was
+ * wired still reaches it and a deconfigured pack's leaves. The config also carries the
+ * footer status line a Codex session shows from the home (model, directory, branch,
+ * approval mode, context used), set when absent. Only the agent's own entries and tables
+ * are replaced: the operator's other hooks, MCP servers, rules files, and settings
+ * survive; a file that does not parse, or one whose other settings would not survive the
+ * rewrite in meaning, is left alone. The hook commands carry the home as a `--home=`
+ * argument rather than an env prefix, double-quoted, so the same line parses under sh
+ * and under the PowerShell Codex uses on Windows.
  *
  * Usage: codex-setup.ts --home <dir> [--plugin-root <dir>] [--write] [--claude-user-settings <file>] [--codex-user-config <file>]
  *   Prints the merged hooks document. With --write it writes the files whose content
@@ -32,6 +32,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import { readTextIfExists } from '../../../mcp-server/src/shared/text';
 
 interface HookItem {
   type: string;
@@ -88,13 +89,17 @@ const agent = pluginName.replace(/^agent-/, '');
 if (!agent) {
   throw new Error(`${manifestPath}: the plugin manifest names no agent`);
 }
-const envPrefix = `${agent.toUpperCase()}_`;
+/** Keys under this prefix predate 0.8.0; nothing reads them, so regeneration drops the ones it once wrote. */
+const legacyPrefix = `${agent.toUpperCase()}_`;
 const rulesPath = resolve(homeDir, '.codex', 'rules', `${agent}.rules`);
 
 // ── The home's Claude settings: the posture's source of truth ─────────────────
 interface ClaudeSettings {
   env?: Record<string, unknown>;
   permissions?: { ask?: unknown; deny?: unknown; additionalDirectories?: unknown };
+  enabledMcpjsonServers?: unknown;
+  disabledMcpjsonServers?: unknown;
+  enableAllProjectMcpServers?: unknown;
 }
 const claudeSettings = ['settings.json', 'settings.local.json'].map(
   (file) => readJson(resolve(homeDir, '.claude', file)) as ClaudeSettings
@@ -104,16 +109,12 @@ const settingsEnv: Record<string, string> = Object.fromEntries(
     Object.entries(settings.env ?? {}).filter((pair): pair is [string, string] => typeof pair[1] === 'string')
   )
 );
-const settingValue = (key: string): string | undefined =>
-  settingsEnv[`${envPrefix}${key}`] ?? settingsEnv[`AGENT_${key}`];
+const settingValue = (key: string): string | undefined => settingsEnv[`AGENT_${key}`];
 const settingList = (key: keyof NonNullable<ClaudeSettings['permissions']>): string[] =>
   claudeSettings.flatMap((settings) => {
     const list = settings.permissions?.[key];
     return Array.isArray(list) ? list.filter((item): item is string => typeof item === 'string') : [];
   });
-// Both names while homes move from the agent-named folder to the shared one.
-const runtimeDirs = ['.state', `.${agent}`];
-const secretsDirs = runtimeDirs.map((name) => resolve(homeDir, name, 'secrets'));
 
 /** Directories the agent works in outside the home, in the order the settings name them. */
 const insideHome = (path: string): boolean => {
@@ -145,19 +146,31 @@ const denyGlobs = (patterns: string[]): string[] => [
 ];
 const readDenies = denyGlobs(settingList('deny'));
 
-/** `permissions.ask` shell patterns as rule prefixes: `Bash(git push *)` → `git push`. MCP tool asks have no rule form. */
-const askPrefixes = [
+/** Shell patterns as rule prefixes: `Bash(git push *)` → `git push`. MCP tool rules and mid-pattern globs have no rule form. */
+const shellPrefixes = (patterns: string[]): string[] => [
   ...new Set(
-    settingList('ask')
+    patterns
       .map((pattern) => /^Bash\((.+)\)$/.exec(pattern)?.[1] ?? '')
       .map((body) => body.replace(/\s*:?\*$/, '').trim())
       .filter((body) => body && !/[*?[\]{}]/.test(body))
   )
 ];
+const askPrefixes = shellPrefixes(settingList('ask'));
+const denyPrefixes = shellPrefixes(settingList('deny'));
 
-// ── Pack servers: what configure-skills registered in the home's .mcp.json ───
+// ── MCP servers: what the home registered in .mcp.json ─────────────────────────
 /** The MCP servers the plugin's packs register in `<home>/.mcp.json`; Codex gets a copy of each, owned like the agent's own. */
 const PACK_SERVERS = ['xcode'];
+const serverList = (key: 'enabledMcpjsonServers' | 'disabledMcpjsonServers'): string[] =>
+  claudeSettings.flatMap((settings) => {
+    const list = settings[key];
+    return Array.isArray(list) ? list.filter((item): item is string => typeof item === 'string') : [];
+  });
+const approvesAll = claudeSettings.some((settings) => settings.enableAllProjectMcpServers === true);
+/** A home's own server reaches Codex once Claude has approved it, so both hosts run the same set. */
+const approvedByClaude = (name: string): boolean =>
+  (approvesAll || serverList('enabledMcpjsonServers').includes(name)) &&
+  !serverList('disabledMcpjsonServers').includes(name);
 interface McpRegistration {
   command: string;
   args: string[];
@@ -165,10 +178,34 @@ interface McpRegistration {
 }
 const registered = readJson(resolve(homeDir, '.mcp.json')).mcpServers;
 const mcpRegistrations = isRecord(registered) ? registered : {};
-const packServers = Object.fromEntries(
-  PACK_SERVERS.flatMap((name): [string, McpRegistration][] => {
+const isStdio = (server: unknown): server is Record<string, unknown> & { command: string } =>
+  isRecord(server) && typeof server.command === 'string';
+/**
+ * Every stdio server the home registers in `.mcp.json`, approved or not, so a server Claude stops
+ * running loses its Codex table too. An http server's own hand-written table is left alone.
+ */
+const OWNED_SERVERS = [
+  ...new Set([
+    ...PACK_SERVERS,
+    ...Object.keys(mcpRegistrations).filter(
+      (name) => /^[A-Za-z0-9_-]+$/.test(name) && name !== agent && isStdio(mcpRegistrations[name])
+    )
+  ])
+];
+/** Claude fills `${VAR}` into `.mcp.json` entries; Codex would pass the text through, so such a server stays out. */
+const interpolatingServers = OWNED_SERVERS.filter((name) =>
+  JSON.stringify(mcpRegistrations[name] ?? {}).includes('${')
+);
+const mirroredServers = Object.fromEntries(
+  OWNED_SERVERS.flatMap((name): [string, McpRegistration][] => {
     const server = mcpRegistrations[name];
-    if (!isRecord(server) || typeof server.command !== 'string') return [];
+    if (
+      !isStdio(server) ||
+      interpolatingServers.includes(name) ||
+      !(PACK_SERVERS.includes(name) || approvedByClaude(name))
+    ) {
+      return [];
+    }
     const args = Array.isArray(server.args)
       ? server.args.filter((item): item is string => typeof item === 'string')
       : [];
@@ -263,7 +300,7 @@ const headerPath = (line: string): string[] | undefined => {
 /** The tables this script owns outright; everything under them is regenerated. */
 const OWNED_TABLES: string[][] = [
   ['mcp_servers', agent],
-  ...PACK_SERVERS.map((name) => ['mcp_servers', name]),
+  ...OWNED_SERVERS.map((name) => ['mcp_servers', name]),
   ['permissions', agent],
   ['shell_environment_policy']
 ];
@@ -351,7 +388,7 @@ const userClaudeDenyList = Array.isArray(userClaude.permissions?.deny)
 const inheritedDenies = denyGlobs(userClaudeDenyList).filter((glob) => !userDenied.has(glob));
 const absoluteDenies = [...new Set([...readDenies, ...inheritedDenies])].filter((glob) => glob.startsWith('/'));
 const relativeDenies = [...new Set([...readDenies, ...inheritedDenies])].filter((glob) => !glob.startsWith('/'));
-const existingConfig = existsSync(configPath) ? readFileSync(configPath, 'utf-8') : '';
+const existingConfig = readTextIfExists(configPath);
 const existingTables = parseToml(existingConfig, configPath);
 const legacySandboxKeys = ['sandbox_mode', 'sandbox_workspace_write'].filter((key) => key in existingTables);
 if (legacySandboxKeys.length > 0) {
@@ -365,15 +402,36 @@ const keptEntries = (path: string[], own: string[]): string[] =>
     .filter(([key]) => !own.includes(key))
     .map(([key, value]) => tomlScalar(key, value));
 
-/** The agent's own env for the model's shell: the two home spellings plus the home's `AGENT_*` / prefixed settings, never a credential. */
+/**
+ * A server's per-tool tables: the operator's own kept (Codex writes `approve` there for "Always allow"),
+ * and every tool `permissions.ask` names set to prompt, since Claude Code's ask beats its allow too.
+ */
+const toolTables = (server: string, rulePrefix: string): string[] => {
+  const asked = settingList('ask')
+    .filter((rule) => rule.startsWith(rulePrefix))
+    .map((rule) => rule.slice(rulePrefix.length))
+    .filter((tool) => /^[A-Za-z0-9_-]+$/.test(tool));
+  const existing = lookup(existingTables, ['mcp_servers', server, 'tools']);
+  const own = isRecord(existing) ? existing : {};
+  return [...new Set([...Object.keys(own), ...asked])].flatMap((tool) => {
+    const kept = isRecord(own[tool]) ? own[tool] : {};
+    const entries = asked.includes(tool) ? { ...kept, approval_mode: 'prompt' } : kept;
+    return [
+      `[mcp_servers.${server}.tools.${/^[A-Za-z0-9_-]+$/.test(tool) ? tool : tomlString(tool)}]`,
+      ...Object.entries(entries).map(([key, value]) => tomlScalar(key, value)),
+      ''
+    ];
+  });
+};
+
+/** The agent's own env for the model's shell: `AGENT_HOME` plus the home's `AGENT_*` settings, never a credential. */
 const shellEnv: Record<string, string> = {
   ...Object.fromEntries(
     Object.entries(settingsEnv).filter(
-      ([key]) => (key.startsWith('AGENT_') || key.startsWith(envPrefix)) && !/KEY|SECRET|TOKEN|PASSWORD/i.test(key)
+      ([key]) => key.startsWith('AGENT_') && !/KEY|SECRET|TOKEN|PASSWORD|CRED|PRIVATE|DSN|^AGENT_DB_/i.test(key)
     )
   ),
-  AGENT_HOME: homeDir,
-  [`${envPrefix}HOME`]: homeDir
+  AGENT_HOME: homeDir
 };
 const existingSet =
   (lookup(existingTables, ['shell_environment_policy', 'set']) as Record<string, unknown> | undefined) ?? {};
@@ -381,7 +439,7 @@ const mergedSet: Record<string, string> = {
   ...Object.fromEntries(
     Object.entries(existingSet).filter(
       (pair): pair is [string, string] =>
-        typeof pair[1] === 'string' && !pair[0].startsWith('AGENT_') && !pair[0].startsWith(envPrefix)
+        typeof pair[1] === 'string' && !pair[0].startsWith('AGENT_') && !pair[0].startsWith(legacyPrefix)
     )
   ),
   ...shellEnv
@@ -391,19 +449,20 @@ const inlineTable = (entries: Record<string, string>): string =>
     .map(([key, value]) => `${/^[A-Za-z0-9_-]+$/.test(key) ? key : tomlString(key)} = ${tomlString(value)}`)
     .join(', ')} }`;
 
-/** A pack's server as Codex registers it; the operator's own keys in its table (a startup timeout, an env var) survive. */
-const packTables = Object.entries(packServers).flatMap(([name, { command: packCommand, args: packArgs, env }]) => {
+/** A mirrored server as Codex registers it; the operator's own keys in its table (a startup timeout, an env var) survive. */
+const serverTables = Object.entries(mirroredServers).flatMap(([name, server]) => {
   const envLines = [
-    ...Object.entries(env).map(([key, value]) => tomlScalar(key, value)),
-    ...keptEntries(['mcp_servers', name, 'env'], Object.keys(env))
+    ...Object.entries(server.env).map(([key, value]) => tomlScalar(key, value)),
+    ...keptEntries(['mcp_servers', name, 'env'], Object.keys(server.env))
   ];
   return [
     `[mcp_servers.${name}]`,
-    `command = ${tomlString(packCommand)}`,
-    `args = [${packArgs.map(tomlString).join(', ')}]`,
-    ...keptEntries(['mcp_servers', name], ['command', 'args', 'env']),
+    `command = ${tomlString(server.command)}`,
+    `args = [${server.args.map(tomlString).join(', ')}]`,
+    ...keptEntries(['mcp_servers', name], ['command', 'args', 'env', 'tools']),
     ...(envLines.length > 0 ? ['', `[mcp_servers.${name}.env]`, ...envLines] : []),
-    ''
+    '',
+    ...toolTables(name, `mcp__${name}__`)
   ];
 });
 
@@ -411,15 +470,15 @@ const agentTables = [
   `[mcp_servers.${agent}]`,
   'command = "bun"',
   `args = [${tomlString(resolve(pluginRoot, 'mcp-server', 'src', 'server.ts'))}]`,
-  ...keptEntries(['mcp_servers', agent], ['command', 'args', 'env']),
+  ...keptEntries(['mcp_servers', agent], ['command', 'args', 'env', 'tools']),
   '',
   `[mcp_servers.${agent}.env]`,
   `AGENT_HOME = ${tomlString(homeDir)}`,
-  `${envPrefix}HOME = ${tomlString(homeDir)}`,
   'PLAYWRIGHT_BROWSERS_PATH = "0"',
-  ...keptEntries(['mcp_servers', agent, 'env'], ['AGENT_HOME', `${envPrefix}HOME`, 'PLAYWRIGHT_BROWSERS_PATH']),
+  ...keptEntries(['mcp_servers', agent, 'env'], ['AGENT_HOME', `${legacyPrefix}HOME`, 'PLAYWRIGHT_BROWSERS_PATH']),
   '',
-  ...packTables,
+  ...toolTables(agent, `mcp__plugin_${pluginName}_${agent}__`),
+  ...serverTables,
   // The posture: write the home and its repos, commit in them, reach the network, never read the
   // secrets store. An approved escalation does not lift a profile (verified on 0.153), so every
   // writable root and the network have to be granted here or they are unreachable.
@@ -428,12 +487,12 @@ const agentTables = [
   'extends = ":workspace"',
   '',
   `[permissions.${agent}.filesystem]`,
-  ...secretsDirs.map((dir) => `${tomlString(dir)} = "deny"`),
+  `${tomlString(resolve(homeDir, '.state', 'secrets'))} = "deny"`,
   ...absoluteDenies.map((glob) => `${tomlString(glob)} = "deny"`),
   '',
   `[permissions.${agent}.filesystem.":workspace_roots"]`,
   '".git" = "write"',
-  ...runtimeDirs.map((name) => `${tomlString(`**/${name}/secrets/**`)} = "deny"`),
+  '"**/.state/secrets/**" = "deny"',
   ...[...new Set(['**/*.env', '**/.env.*', ...relativeDenies])].map((glob) => `${tomlString(glob)} = "deny"`),
   '',
   `[permissions.${agent}.network]`,
@@ -532,28 +591,41 @@ const notes = [
       ([key, value]) =>
         `${key} is ${JSON.stringify(existingTables[key])} in ${configPath}; the recommended value is "${value}" and yours was kept`
     ),
-  ...PACK_SERVERS.filter(
-    (name) => !(name in packServers) && lookup(existingTables, ['mcp_servers', name]) !== undefined
+  ...OWNED_SERVERS.filter(
+    (name) => !(name in mirroredServers) && lookup(existingTables, ['mcp_servers', name]) !== undefined
   ).map(
     (name) =>
-      `[mcp_servers.${name}] was removed from ${configPath}: the pack that owns it no longer registers ${name} in the home's .mcp.json`
+      `[mcp_servers.${name}] was removed from ${configPath}: the home's .mcp.json no longer registers ${name}, or Claude Code doesn't run it`
+  ),
+  ...interpolatingServers.map(
+    (name) =>
+      `${name} was not mirrored into ${configPath}: its .mcp.json entry uses \${VAR}, which Claude Code fills in and Codex does not`
   )
 ];
 
 // ── rules ────────────────────────────────────────────────────────────────────
-const rule = (words: string[]): string =>
+const rule = (prefix: string, decision: 'prompt' | 'forbidden'): string =>
   [
     'prefix_rule(',
-    `    pattern = [${words.map((word) => JSON.stringify(word)).join(', ')}],`,
-    '    decision = "prompt",',
-    `    justification = ${JSON.stringify(`${words.join(' ')} waits for the operator, as it does under Claude Code`)},`,
+    `    pattern = [${prefix
+      .split(/\s+/)
+      .map((word) => JSON.stringify(word))
+      .join(', ')}],`,
+    `    decision = "${decision}",`,
+    `    justification = ${JSON.stringify(
+      decision === 'prompt'
+        ? `${prefix} waits for the operator, as it does under Claude Code`
+        : `${prefix} is denied in this home, as it is under Claude Code`
+    )},`,
     ')'
   ].join('\n');
+// Codex applies the most restrictive matching rule, so a forbidden prefix wins over a prompt one beneath it.
 const rulesText =
   [
-    `# Generated by the ${pluginName} plugin from this home's Claude permissions.ask; regenerated by init and upgrade.`,
+    `# Generated by the ${pluginName} plugin from this home's Claude permissions.ask and permissions.deny; regenerated by init and upgrade.`,
     '# Your own rules belong in another file in this directory: Codex loads every .rules file here.',
-    ...askPrefixes.map((prefix) => rule(prefix.split(/\s+/)))
+    ...askPrefixes.map((prefix) => rule(prefix, 'prompt')),
+    ...denyPrefixes.map((prefix) => rule(prefix, 'forbidden'))
   ].join('\n\n') + '\n';
 
 // ── write ────────────────────────────────────────────────────────────────────
@@ -573,6 +645,6 @@ if (!args.includes('--write')) {
   const mcp = writeIfChanged(configPath, configText);
   const rules = writeIfChanged(rulesPath, rulesText);
   const hooks = writeIfChanged(hooksPath, hooksText);
-  const profile = { name: agent, workspaceRoots, rules: askPrefixes, servers: Object.keys(packServers) };
+  const profile = { name: agent, workspaceRoots, rules: askPrefixes, forbidden: denyPrefixes, servers: Object.keys(mirroredServers) };
   process.stdout.write(`${JSON.stringify({ hooks, mcp, rules, entries: 4, profile, notes })}\n`);
 }

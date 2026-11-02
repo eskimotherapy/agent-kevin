@@ -8,7 +8,7 @@
  *   kevin session-capture --mode=session-end|pre-compact [--hook-protocol=claude|codex] [--transcript=PATH --cwd=PATH --session-id=X] [--format=claude|codex] [--home=PATH]
  *   kevin session-start [--hook-protocol=claude|codex] [--home=PATH]
  *   kevin statusline [--subagent|--setting]
- *   kevin guard [--home=PATH]        (PreToolUse hook: blocks a home-relative shell path from a drifted cwd)
+ *   kevin guard [--hook-protocol=claude|codex] [--home=PATH]   (PreToolUse hook: refuses a home-tree write from a drifted cwd, a cd that leaves the home, shared-temp misuse)
  *   kevin task query [--project=NAME] [--status=...] [--priority=P0-P3]
  *   kevin task get <id>
  *   kevin task create --project=NAME --title=... --description=... [--priority=P2]
@@ -40,6 +40,14 @@
  *   kevin database schema --connection=NAME [--table=T] [--schema=S] [--database=DB]
  *   kevin database query --connection=NAME --sql="SELECT ..." [--database=DB] [--timeout=MS]
  *   kevin database fork [--connection=NAME] [--source=DB] [--fork=NAME] [--cwd=PATH] [--repoint-env] [--env-var=DATABASE_URL] [--force] [--terminate-source] [--drop]
+ *
+ *   kevin slack auth
+ *   kevin slack whoami
+ *   kevin slack list-channels
+ *   kevin slack history <channel> [--since=24h] [--limit=100]
+ *   kevin slack batch-history <ch1,ch2,...> [--since=24h] [--limit=100]
+ *   kevin slack thread <channel> <thread_ts>
+ *   kevin slack search <query> [--in=<channel>] [--since=7d]
  */
 import { resolve } from 'node:path';
 
@@ -50,8 +58,7 @@ process.env.AGENT_PLUGIN_ROOT ??= PLUGIN_ROOT;
 
 // Stage process.env for the whole CLI run: hydrate every .claude/settings*.json
 // `env` block on the ancestor path (nearest wins) so per-project paths
-// (AGENT_HOME, AGENT_KNOWLEDGE, ... — or this agent's override prefix, e.g.
-// KEVIN_*) apply without shell-rc duplication, then
+// (AGENT_HOME, AGENT_KNOWLEDGE, ...) apply without shell-rc duplication, then
 // anchor AGENT_HOME through the shared resolver. Order matches Claude Code:
 // settings.local.json (machine-specific) overrides settings.json (committed);
 // existing shell env always wins. Every mcp-server import in this file is dynamic
@@ -65,12 +72,7 @@ process.env.AGENT_PLUGIN_ROOT ??= PLUGIN_ROOT;
 // line has to parse under sh and PowerShell alike, and an env prefix does not.
 async function loadProjectEnv(): Promise<void> {
   const home = process.argv.find((arg) => arg.startsWith('--home='))?.slice('--home='.length);
-  if (home) {
-    // Both spellings, or a KEVIN_HOME from a settings env block would outrank the flag.
-    const { agentKeyName } = await import(resolve(PLUGIN_ROOT, 'mcp-server/src/shared/naming'));
-    process.env.AGENT_HOME = home;
-    process.env[agentKeyName('HOME')] = home;
-  }
+  if (home) process.env.AGENT_HOME = home;
   // Settings first, through the side-effect-free loader: importing shared/env resolves the
   // home and loads secrets on import, which would freeze a home a settings block meant to set.
   const { loadSettingsEnv } = await import(resolve(PLUGIN_ROOT, 'mcp-server/src/shared/settings-env'));
@@ -105,6 +107,13 @@ function flagArr(name: string): string[] {
     : [];
 }
 
+function flagAll(name: string): string[] {
+  return args
+    .filter((a) => a.startsWith(`--${name}=`))
+    .map((a) => a.slice(name.length + 3))
+    .filter(Boolean);
+}
+
 function bool(name: string): boolean {
   return args.includes(`--${name}`);
 }
@@ -130,11 +139,10 @@ function parseHookInput(raw: string): HookInput {
   }
 }
 
-const { agentEnvPrefix, pluginName } = await import(resolve(PLUGIN_ROOT, 'mcp-server/src/shared/naming'));
+const { pluginName } = await import(resolve(PLUGIN_ROOT, 'mcp-server/src/shared/naming'));
 const PLUGIN = pluginName();
 const CLI = PLUGIN.replace(/^agent-/, '');
 const PLUGIN_TITLE = `Agent-${CLI.replace(/^./, (first) => first.toUpperCase())}`;
-const ENV_PREFIX = agentEnvPrefix();
 
 const HELP = `\
 ${CLI} — ${PLUGIN_TITLE} CLI
@@ -158,13 +166,13 @@ Groups:
   dashboard                         Rebuild the Agent OS dashboard at <HOME>/dashboard.html + projects/TASKS.md (open in any browser)
   worktree                          Create a sibling git worktree of <repoPath> and bootstrap it (copy locals → install → build); \`worktree remove\` tears one down safely
   seed                              One-shot agent handoff: scan what this home could seed a teammate with, export a reviewed selection as a zip bundle, import a bundle into a fresh home
-  database                          Query/inspect/fork local Postgres via ${ENV_PREFIX}DB_<NAME> connections (real terminal — outside the Bash sandbox)
+  database                          Query/inspect/fork local Postgres via AGENT_DB_<NAME> connections (real terminal — outside the Bash sandbox)
 
 Task commands:
   task query [--status=X] [--priority=P0-P3] [--project=NAME]
   task get <id>
-  task create --project=NAME --title=... --description=... [--priority=P2] [--type=task|bug|idea|epic] [--due=YYYY-MM-DD] [--horizon=today|week|next-week|month|later] [--labels=a,b] [--depends_on=id1,id2]
-  task update <id> [--status=X] [--priority=X] [--title=X] [--due=YYYY-MM-DD] [--horizon=X] [--blocked_by=X] [--labels=a,b]
+  task create --project=NAME --title=... --description=... [--priority=P2] [--type=task|bug|idea|epic] [--due=YYYY-MM-DD] [--horizon=today|week|next-week|month|later] [--labels=a,b] [--depends_on=id1,id2] [--parent=ID] [--checklist=item ...]
+  task update <id> [--status=X] [--priority=X] [--title=X] [--due=YYYY-MM-DD] [--horizon=X] [--blocked_by=X] [--labels=a,b] [--depends_on=id1,id2] [--parent=ID] [--issue=URL] [--description=...]
   task close <id>
   task thread <id> --message=... [--type=quote|info|warning]
   task scan                         Resolve dependencies, surface overdue/stale/auto-* changes
@@ -188,8 +196,11 @@ Hook commands (internal — wired into Claude Code hooks; safe to run manually f
                                     Emit dynamic SessionStart context. Without the flag, prints the structured result for testing.
   session-start|session-capture ... --home=PATH
                                     Pin the agent home from the command line (how the per-home Codex hooks name it)
-  guard                             PreToolUse hook: read the tool call from stdin and exit 2 when a shell command
-                                    would write a home tree (knowledge/, projects/, reports/) relative to a cwd outside the home
+  guard [--hook-protocol=claude|codex]
+                                    PreToolUse hook: read the tool call from stdin and exit 2 when a shell command
+                                    would write a home tree (knowledge/, projects/, reports/) relative to a cwd outside the home,
+                                    leave the session outside the home (claude only: a cd carries over there), or find scratch
+                                    in the shared temp dir by pattern or a hand-picked $TMPDIR name
 
 Knowledge commands:
   knowledge lint [--fix]            Structural health check; --fix rewrites stale wikilinks + inserts backlinks
@@ -200,6 +211,18 @@ Seed commands (prefer the /${PLUGIN}:seed export skill inside Claude Code — it
                                     Build a seed bundle zip from home-relative paths (no review gate here — you are the gate)
   seed import <bundlePath> [--overwrite] [--dry-run]
                                     Overlay a bundle onto THIS home; --dry-run prints the plan + conflicts first
+
+Slack commands (read-only; per-operator OAuth):
+  slack auth                        One-time OAuth (PKCE) — opens browser, mints + persists user token
+  slack whoami                      Show authenticated Slack identity
+  slack list-channels               List channels you're a member of (name, id, topic)
+  slack history <channel> [--since=24h] [--limit=100]
+  slack batch-history <ch1,ch2,...> [--since=24h] [--limit=100]    Multi-channel history in one process
+  slack thread <channel> <thread_ts>
+  slack search <query> [--in=<channel>] [--since=7d]
+
+  Categorisation lives in <HOME>/knowledge/concepts/slack-channels.md — read by the
+  /${PLUGIN}:slack skill for multi-channel composition.
 
 Compile commands:
   compile status                    Show queue (pending sessions, feedback, inbox)
@@ -216,15 +239,16 @@ Worktree commands:
                                     .git/config) — use the setup_worktree MCP tool there; this CLI is for a real terminal.
   worktree list <repoPath>          Audit every registered worktree: branch, dirty/unpushed counts, ahead/behind and
                                     merge state vs the base ref, last-commit age, and a verdict (deletable / uncommitted /
-                                    unpushed / pushed-unmerged / missing / main). Read-only — fine anywhere.
+                                    unpushed / pushed-unmerged / missing / base / main). Read-only — fine anywhere.
   worktree remove <worktreePath> [--delete-branch] [--force] [--dry-run]
-                                    Safely remove a worktree: refuses on uncommitted changes; needs --force when the
-                                    branch has committed-but-unpushed commits; runs the repo's \`clean\` script first.
+                                    Safely remove a worktree: refuses on a dev/develop/main/master worktree and on
+                                    uncommitted changes; needs --force when the branch has committed-but-unpushed
+                                    commits; runs the repo's \`clean\` script first.
                                     Keeps the branch unless --delete-branch. --dry-run reports the status without
                                     touching anything. Same sandbox note — use remove_worktree there.
 
 Database commands:
-  database list                     List configured ${ENV_PREFIX}DB_<NAME> connections (name + host/db, never credentials)
+  database list                     List configured AGENT_DB_<NAME> connections (name + host/db, never credentials)
   database schema --connection=NAME [--table=T] [--schema=S] [--database=DB]
                                     List user tables, or describe one table's columns (read-only)
   database query --connection=NAME --sql="SELECT ..." [--database=DB] [--timeout=MS]
@@ -234,7 +258,7 @@ Database commands:
                                     <source>_<git-branch> when --cwd is a repo, else <source>_fork. --repoint-env writes a
                                     .env.local override in --cwd; --drop tears the fork down. Remote hosts refused.
 
-Environment (shared AGENT_* names; this agent's spelling, e.g. ${ENV_PREFIX}HOME, overrides):
+Environment:
   AGENT_HOME=<path>                 Override agent home (default: cwd)
   AGENT_PROJECTS=<path>             Override projects/ location (default: <HOME>/projects)
   AGENT_KNOWLEDGE=<path>            Override knowledge/ location (default: <HOME>/knowledge)
@@ -322,13 +346,12 @@ async function run(): Promise<void> {
   // home state.
   const HOMELESS_OK = new Set(['session-start', 'session-capture', 'guard', 'worktree']);
   if (!isInitialized() && !HOMELESS_OK.has(group)) {
-    const { RUNTIME_DIR, agentKeyName } = await import(resolve(PLUGIN_ROOT, 'mcp-server/src/shared/naming'));
-    const homeKey = agentKeyName('HOME');
+    const { RUNTIME_DIR } = await import(resolve(PLUGIN_ROOT, 'mcp-server/src/shared/naming'));
     console.error(
-      `${group}: ${FOLDERS.HOME} is not this agent's home (no home marker in ${RUNTIME_DIR}/ there).\n` +
+      `${group}: ${FOLDERS.HOME} is not this agent's home (no ${RUNTIME_DIR}/version.json recording ${PLUGIN} there).\n` +
         `The home is resolved from the current directory, so this is what you get when\n` +
         `the CLI runs outside one. Run it from inside the home, or point it at one:\n` +
-        `  ${homeKey}=/path/to/home ${CLI} ${group}${command ? ` ${command}` : ''}`
+        `  AGENT_HOME=/path/to/home ${CLI} ${group}${command ? ` ${command}` : ''}`
     );
     process.exit(1);
   }
@@ -346,7 +369,7 @@ async function run(): Promise<void> {
         const result = queryTasks(filters);
         console.log(
           JSON.stringify(
-            result.map((t: { frontmatter: unknown }) => t.frontmatter),
+            result.map((t: { frontmatter: object; filePath: string }) => ({ ...t.frontmatter, filePath: t.filePath })),
             null,
             2
           )
@@ -383,7 +406,9 @@ async function run(): Promise<void> {
           labels: flagArr('labels'),
           due: flag('due') ?? '',
           horizon: flag('horizon') ?? '',
-          depends_on: flagArr('depends_on')
+          depends_on: flagArr('depends_on'),
+          parent: flag('parent') ?? '',
+          checklist: flagAll('checklist')
         });
         console.log(JSON.stringify(res, null, 2));
         return;
@@ -392,14 +417,15 @@ async function run(): Promise<void> {
         const id = args[0];
         if (!id) throw new Error(`Usage: ${CLI} task update <id> --field=value ...`);
         const fields: Record<string, string | string[]> = {};
-        for (const k of ['status', 'priority', 'title', 'due', 'horizon', 'blocked_by']) {
+        for (const k of ['status', 'priority', 'title', 'due', 'horizon', 'blocked_by', 'parent', 'issue', 'description']) {
           const v = flag(k);
           if (v) fields[k] = v;
         }
         if (flagArr('labels').length) fields.labels = flagArr('labels');
+        if (flagArr('depends_on').length) fields.depends_on = flagArr('depends_on');
         const { updateTask } = await import(resolve(PLUGIN_ROOT, `${TASKS}/mutate`));
         updateTask(id, fields);
-        console.log(JSON.stringify({ ok: true }));
+        console.log(JSON.stringify({ ok: true, written: Object.keys(fields) }));
         return;
       }
       case 'close': {
@@ -572,10 +598,11 @@ async function run(): Promise<void> {
     const input: HookInput = raw.trim() ? parseHookInput(raw) : {};
     const commandText = input.tool_input?.command;
     if (typeof commandText !== 'string' || !input.cwd) return;
-    const { homeRelativeLeak, leakMessage } = await import(resolve(PLUGIN_ROOT, 'mcp-server/src/knowledge/bash-guard'));
-    const leak = homeRelativeLeak(commandText, input.cwd, FOLDERS.HOME);
-    if (leak) {
-      console.error(leakMessage(leak, input.cwd, FOLDERS.HOME));
+    const { shellGuard } = await import(resolve(PLUGIN_ROOT, 'mcp-server/src/knowledge/bash-guard'));
+    const host = [command, ...args].includes('--hook-protocol=codex') ? 'codex' : 'claude';
+    const refusal = shellGuard(commandText, input.cwd, FOLDERS.HOME, host, { launch: process.env.CLAUDE_PROJECT_DIR });
+    if (refusal) {
+      console.error(refusal);
       process.exit(2);
     }
     return;
@@ -766,6 +793,12 @@ async function run(): Promise<void> {
     const { rewriteAllWikilinks } = await import(resolve(PLUGIN_ROOT, 'mcp-server/src/knowledge/links'));
     const modified = await rewriteAllWikilinks();
     console.log(JSON.stringify({ modified, count: modified.length }, null, 2));
+    return;
+  }
+
+  if (group === 'slack') {
+    const { runSlackCommand } = await import(resolve(PLUGIN_ROOT, 'mcp-server/src/slack/cli'));
+    await runSlackCommand(command, args);
     return;
   }
 

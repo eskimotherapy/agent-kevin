@@ -24,9 +24,10 @@ ask before anything optional.
 ## Step 0 — Resolve paths + versions
 
 ```bash
-HOME_DIR="${KEVIN_HOME:-$PWD}"
-DATA_DIR="$HOME_DIR/.state"; [ -f "$DATA_DIR/version.json" ] || [ -f "$DATA_DIR/knowledge.json" ] || DATA_DIR="$HOME_DIR/.kevin"
-[ -f "$DATA_DIR/version.json" ] || [ -f "$DATA_DIR/knowledge.json" ] || echo "NOT_AN_AGENT_HOME: $HOME_DIR"
+HOME_DIR="${AGENT_HOME:-$PWD}"
+DATA_DIR="$HOME_DIR/.state"
+[ -f "$DATA_DIR/version.json" ] || echo "NOT_AN_AGENT_HOME: $HOME_DIR"
+[ -d "$HOME_DIR/.kevin" ] && [ ! -d "$HOME_DIR/.state" ] && echo "LEGACY_DATA_DIR: $HOME_DIR"
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-<SKILL_BASE_DIR>/../..}"   # Claude Code fills the variable in; under Codex replace <SKILL_BASE_DIR> with this skill's base directory (the <skill> block's <path>) before running
 [ -d "$PLUGIN_ROOT/.claude-plugin" ] || echo "SET PLUGIN_ROOT: $PLUGIN_ROOT is not the plugin checkout"
 
@@ -38,8 +39,10 @@ INSTALLED=$(grep -o '"version"[[:space:]]*:[[:space:]]*"[^"]*"' "$PLUGIN_ROOT/.c
 VERSION_FILE="$DATA_DIR/version.json"
 # NOT_AN_AGENT_HOME → STOP before any write: $HOME_DIR has no marked data
 # dir, so it isn't this agent's scaffolded home (likely a code repo or a
-# mislaunched session). Tell the operator to set KEVIN_HOME or relaunch from
-# the agent home.
+# mislaunched session). Tell the operator to set AGENT_HOME or relaunch from
+# the agent home. With LEGACY_DATA_DIR too, the home never ran the 0.7.0
+# upgrade: this version can't move .kevin/ to .state/, so tell them to install
+# agent-kevin v0.7.3, run /agent-kevin:upgrade there, then update to this one.
 if [ -f "$VERSION_FILE" ]; then
   BASELINE=$(grep -o '"templateVersion"[[:space:]]*:[[:space:]]*"[^"]*"' "$VERSION_FILE" | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
 else
@@ -75,14 +78,8 @@ echo "installed=$INSTALLED baseline=${BASELINE:-<none>} available=${AVAILABLE:-<
 ls "$PLUGIN_ROOT/CHANGELOG.md" >/dev/null 2>&1 || echo "NO CHANGELOG"
 ```
 
-Confirm `$HOME_DIR` is a real Kevin home (its data dir holds `version.json` or `knowledge.json`). If not, stop and tell
-the user to run this from their agent home (or set `KEVIN_HOME`).
-
-**`$DATA_DIR` is resolved in every block, never carried over.** In 0.7.0 the data dir moved from `.kevin/`
-to `.state/`, and this skill runs on both sides of that move: the 0.7.0 script in Step 4
-performs it. Each block below that touches the data dir starts with the same resolution line, so a
-path from before the move is never reused after it. Never create `.state/` by hand in a home that
-still has `.kevin/`: the 0.7.0 script refuses to move onto a `.state/` it doesn't own.
+Confirm `$HOME_DIR` is a real Kevin home (its `.state/version.json` records this plugin). If not, stop and tell
+the user to run this from their agent home (or set `AGENT_HOME`).
 
 **`GIT_CHECKOUT` → bring the plugin code current before reading versions.** Call
 `github_fast_forward` with `repos: ["<PLUGIN_ROOT>"]` — it runs outside the Bash
@@ -146,11 +143,11 @@ bun "$PLUGIN_ROOT/bin/kevin" hosts            # add --codex when this session ru
 ```
 
 It prints `{ ok, hosts: [{ name, required, installed, floor, state, update }] }` and exits 1 when
-a required host is below its floor. Codex is required for a home wired for it (`.codex/hooks.json`)
-or a Codex session (`--codex`); an absent optional host is fine. `ok: true` → continue. Otherwise
-print each `outdated` or required-`absent` host on its own line with its `update` command, tell the
-operator to update and relaunch, then re-run this, and **stop**: nothing below this line runs on an
-outdated host.
+a required host is below its floor. Claude Code and bun are always required; Codex for a home
+wired for it (`.codex/hooks.json`) or a Codex session (`--codex`); an absent optional host is fine.
+`ok: true` → continue. Otherwise print each `outdated` or required-`absent` host on its own line
+with its `update` command, tell the operator to update and relaunch, then re-run this, and
+**stop**: nothing below this line runs on an outdated host.
 
 ## Step 1 — Determine what to apply (guards + window)
 
@@ -237,7 +234,7 @@ Upgrade vBASELINE → vINSTALLED (N releases)
   deps:      bun install (new: pg, foo)              [auto]
   settings:  +2 permissions                          [auto]
   files:     +1 new rule (.claude/rules/python.md)   [auto]
-  script:    run scripts/0.3.0.ts (secrets move)     [auto, required]
+  script:    run scripts/0.8.0.ts (env names)        [auto, required]
   AGENTS.md: 1 new section "Upgrades"                 [auto, mandatory]
   SOUL.md:   1 changed section "Writing Style"        [ask]
 ```
@@ -249,7 +246,7 @@ Snapshot every HOME file the plan will touch, before any write. `.gitignore`,
 reconcile may change them on any run.
 
 ```bash
-DATA_DIR="$HOME_DIR/.state"; [ -f "$DATA_DIR/version.json" ] || [ -f "$DATA_DIR/knowledge.json" ] || DATA_DIR="$HOME_DIR/.kevin"
+DATA_DIR="$HOME_DIR/.state"
 TS=$(date +%Y%m%d-%H%M%S)
 BACKUP="$DATA_DIR/updates/${BASELINE:-init}-to-${INSTALLED}-${TS}"
 mkdir -p "$BACKUP"
@@ -264,12 +261,27 @@ Tell the user the backup path. If anything looks wrong afterward, they restore f
 
 ## Step 4 — Execute (auto for mandatory/additive/deps; ask for optional)
 
-**deps** — install in the plugin's MCP server (also do this unconditionally if
-`$PLUGIN_ROOT/mcp-server/node_modules` is missing, regardless of flags):
+**deps** — runs when a release requires it, and regardless of flags when
+`$PLUGIN_ROOT/mcp-server/node_modules` is missing, the normal state of a marketplace version
+folder right after `/plugin update`. Call `run_upgrade` with
+`{ install: true, pluginRoot: "<PLUGIN_ROOT>" }`, the real path substituted. The running
+server may still be the previous version's, from its own folder; `pluginRoot` points the
+install at the copy this skill loaded from, which the tool accepts only when it is the
+server's own root or a sibling version folder of it. It runs `bun install` outside the Bash
+sandbox, which can't write bun's cache, and can take several minutes while the postinstall
+downloads Chromium.
+
+On `ok: false`, or when `run_upgrade` isn't available (the server didn't start, or it is a
+version without `install`), **stop**: show the `message` and `stderr`, do not stamp the
+baseline, and hand the operator this command, then re-run the upgrade, which finds the work
+done and stamps:
 
 ```bash
 ( cd "$PLUGIN_ROOT/mcp-server" && bun install )
 ```
+
+Never hand the install over and carry on as if it ran: the stamp would wait on a turn that may
+never come, and the home stays "upgrade ready" for good.
 
 **script** — run each version's migration via the `run_upgrade` MCP tool,
 in ascending version order, **after the backup (Step 3)** and after any `deps`
@@ -283,8 +295,21 @@ fix and re-run. Migrations are idempotent, so a re-run after a partial failure i
 safe. (If `deps` ran or MCP-server code changed this session, the running server
 still holds old code — see Step 7's restart ordering; `run_upgrade` is part
 of the server, so a deps/code change means restart **before** the script can run.)
-The 0.7.0 script moves `.kevin/` to `.state/`; its report names the deny rules it added and, under `repointed`,
-the machine-local config files (`.mcp.json`, `.claude/settings.local.json`) it rewrote to `.state/` paths. Every block after it resolves `$DATA_DIR` again (Step 0).
+The 0.8.0 script renames legacy `KEVIN_*` keys to `AGENT_*` in the home's settings, secrets file and `.mcp.json`
+(names only in its report), and removes the pre-0.7.0 `.kevin/` secrets guards and `.gitignore` lines, listed under
+`pruned`; a home that still has the folder keeps them (`legacyDirKept`). Its `manual` list names legacy keys the user-level Claude settings still set, which reach
+every home on the machine. Quote each as a `manual:` note: delete it there, and put a per-home value (a code path, a
+repo list, a DB connection) into each home's `.claude/settings.local.json` as `AGENT_*` instead. Only a value every home
+should share (a timezone, a log level) is renamed in place, and `AGENT_HOME` belongs there only with a single agent home.
+The 0.9.0 script moves a per-agent Claude subscription: Claude Code 2.1.312 ignores `CLAUDE_CODE_OAUTH_TOKEN` in a home's
+settings, so a token in `settings.local.json` goes to `.state/secrets/.env.claude.json`, which the `agent` shell launcher
+passes as `--settings`. Its report never holds the token. `token` is `none` (no subscription: say nothing about it,
+anywhere in this upgrade), `moved` or `present` (the home has one), or `conflict` (two different tokens: quote its
+`manual` note and change nothing). When the home has one and `launcher.installed` is false with no `conflict` and a
+`command`, ask with AskUserQuestion, naming the profile file, which lives outside the home:
+**Add it for me** (call `run_upgrade` with `{ version: "0.9.0", options: { installLauncher: true } }`, then confirm
+`launcher.appended`), **Show me the command** (print `launcher.command` verbatim as a one-line `manual:` note), or
+**Skip** (point at the docs page, Billing per agent). A `conflict`, or a launcher with no `command`, is already in `manual`: quote it.
 
 **settings (mandatory)** — merge the named entries into `$HOME_DIR/.claude/settings.json`, except
 an entry naming a path on this machine (an absolute folder, as an older release's code-root action
@@ -297,16 +322,13 @@ never reorder or remove existing entries; a scalar the action names, a top-level
 `bashEditDiffEnabled` or an `env.<KEY>`, is set only when absent so an operator's own value
 stays; never touch operator keys like `hooks`/`theme`/`env` unless an action names them).
 Write back valid JSON. Idempotent:
-re-running adds nothing. Never add a `Skill(agent-kevin:<name>)` grant whose name is retired (the
-map in `mcp-server/src/shared/retired-skills.ts`), whatever an older release's action names.
+re-running adds nothing. Never add a `Skill(agent-kevin:<name>)` grant or MCP tool grant whose name is retired (the
+maps in `mcp-server/src/shared/retired-skills.ts`), whatever an older release's action names.
 
-**codex wiring (always, when applicable)** — this home runs Codex when any of these holds:
-`$HOME_DIR/.codex/hooks.json` exists; this session itself runs under Codex (the `<skill>`
-block wrapper; no Kevin context or tools yet is the symptom of an unwired home); or the
-release range includes **0.4.1**, the release that added Codex, and `$HOME_DIR/.codex/` is
-absent — then ask the operator once (`AskUserQuestion` under Claude Code): "Do you also run
-Codex from this home?" A yes wires it now; a no writes nothing, and a later `$upgrade` run
-from a Codex session wires it then. When it holds, generate or regenerate the hooks and the
+**codex wiring (always, when applicable)** — this home runs Codex when either holds:
+`$HOME_DIR/.codex/hooks.json` exists, or this session itself runs under Codex (the `<skill>`
+block wrapper; no Kevin context or tools yet is the symptom of an unwired home), so a home
+first run from Codex is wired then. When it holds, generate or regenerate the hooks and the
 `[mcp_servers.kevin]` registration in `$HOME_DIR/.codex/config.toml` so both point at the
 checkout that just loaded (a version-pinned plugin cache moves on every release; under
 Claude Code that is Claude's copy of the plugin, which Codex runs the hooks and the server
@@ -320,8 +342,7 @@ bun "$PLUGIN_ROOT/skills/init/scripts/codex-setup.ts" --home "$HOME_DIR" --write
 ```
 
 The generator also fills missing home-level `model` and `model_reasoning_effort` keys with
-`gpt-6.1-sol` and `high`. Each existing home-level value is preserved; the 0.6.4 migration
-script moves a home still on the old `gpt-6-astra` default to Sol, once. This applies to previously
+`gpt-6.1-sol` and `high`. Each existing home-level value is preserved. This applies to previously
 wired homes as well as new ones and takes precedence over the user's global Codex defaults;
 report the resulting pair in Step 6. The user-global paste note no longer recommends a reasoning
 effort derived from Claude. If Sol is unavailable to the operator, help them choose an available
@@ -330,10 +351,11 @@ model and set it in the home config.
 Since 0.4.2 the generator also writes the home's permission posture from its Claude settings
 (a `[permissions.kevin]` profile that denies the secrets store and `.env` reads, makes
 `.git` writable, and lists the code path and `additionalDirectories` as workspace roots) and
-`.codex/rules/kevin.rules` (one prompt rule per `Bash(…)` entry in `permissions.ask`), it
-mirrors any MCP server a pack registered in `$HOME_DIR/.mcp.json` (the Xcode pack's `xcode`)
-into its own `[mcp_servers.<name>]` table, which is how a pack activated before this home ran
-Codex reaches it on this run, and it adds a `[tui]` status line (model with reasoning, directory, branch, approval mode, context used)
+`.codex/rules/kevin.rules` (one prompt rule per `Bash(…)` entry in `permissions.ask`, and one forbidden rule per
+`Bash(…)` entry in `permissions.deny`), it
+mirrors any MCP server a pack registered in `$HOME_DIR/.mcp.json` (the Xcode pack's `xcode`),
+and any server there Claude has approved, into its own `[mcp_servers.<name>]` table, which is
+how a server set up before this home ran Codex reaches it on this run, and it adds a `[tui]` status line (model with reasoning, directory, branch, approval mode, context used)
 and a `[skills]` budget of 10,000 tokens for the per-turn skills catalog (Codex's 2% default trims
 the plugin's descriptions) to a home that has neither; an operator's own values are kept. A home
 that carries the legacy `sandbox_mode` keys makes the generator refuse, naming them: remove
@@ -348,7 +370,7 @@ never writes a user-level file, and the home's profile carries the user-level de
 operator pastes:
 
 ```bash
-DATA_DIR="$HOME_DIR/.state"; [ -f "$DATA_DIR/version.json" ] || [ -f "$DATA_DIR/knowledge.json" ] || DATA_DIR="$HOME_DIR/.kevin"
+DATA_DIR="$HOME_DIR/.state"
 bun "$PLUGIN_ROOT/skills/init/scripts/codex-user-config.ts" --home "$HOME_DIR" --out "$DATA_DIR/updates/codex-user-config.md"
 ```
 
@@ -382,10 +404,8 @@ Never overwrite an existing file in this step (additive = new files only).
 | `templates/rules/<x>.md` | `.claude/rules/<x>.md` |
 | `templates/knowledge/concepts/<x>.md` | `knowledge/concepts/<x>.md` |
 
-Both manual files exist only on the 0.4.0 layout. A home still carrying its manual as a root
-`CLAUDE.md` (or `CLAUDE.local.md`) is moved by the `0.4.0` `script:` action, which runs
-earlier in this step; if `AGENTS.md` is still missing when you reach a template merge, stop
-and surface it rather than merging into the legacy file.
+If `AGENTS.md` is missing when you reach a template merge, stop and surface it rather than
+merging into another file.
 
 **Before the first merge into `AGENTS.md`, run the stale auto-mode check** (the built-in
 invariant at the end of this step). If it reports `stale`, say so now and offer to pause: under auto
@@ -419,7 +439,7 @@ wrote (never to be lost). Only the templates as they stood at the home's baselin
 the two apart, so materialize them, then run the drift lever against both:
 
 ```bash
-DATA_DIR="$HOME_DIR/.state"; [ -f "$DATA_DIR/version.json" ] || [ -f "$DATA_DIR/knowledge.json" ] || DATA_DIR="$HOME_DIR/.kevin"
+DATA_DIR="$HOME_DIR/.state"
 BASE_TPL=""
 if [ -d "$DATA_DIR/template-base" ]; then
   BASE_TPL="$DATA_DIR/template-base"
@@ -523,9 +543,17 @@ and prior `history` entries.)
 Then snapshot the templates this home now tracks, so the next upgrade has its base:
 
 ```bash
-DATA_DIR="$HOME_DIR/.state"; [ -f "$DATA_DIR/version.json" ] || [ -f "$DATA_DIR/knowledge.json" ] || DATA_DIR="$HOME_DIR/.kevin"
-rm -rf "$DATA_DIR/template-base" && cp -R "$PLUGIN_ROOT/templates" "$DATA_DIR/template-base"
+DATA_DIR="$HOME_DIR/.state"
+mkdir -p "$DATA_DIR/template-base"
+if command -v rsync >/dev/null 2>&1; then
+  rsync -a --delete "$PLUGIN_ROOT/templates/" "$DATA_DIR/template-base/"
+else
+  cp -R "$PLUGIN_ROOT/templates/." "$DATA_DIR/template-base/"   # TODO(windows): Git Bash has no rsync, so a template removed upstream stays in the base
+fi
 ```
+
+The snapshot is mirrored, never deleted and recopied: a `rm -rf` on a built path is refused under
+auto mode in a home that keeps `rm -rf` in `permissions.ask`, which init does.
 
 **Reconcile the init baseline outside the templates (built-in invariant, every run).** Init
 writes a home's `.gitignore`, its `permissions.allow` / `permissions.ask` / `permissions.deny`
@@ -561,19 +589,27 @@ bun "$PLUGIN_ROOT/skills/init/scripts/home-baseline.ts" --home "$HOME_DIR" --wri
 - **`settings.sandboxMissing`** holds `allowWrite` and `allowedDomains` entries to add under
   `sandbox.filesystem` and `sandbox.network`, so `uv run` can reach its cache and PyPI, and
   `denyRead` entries to add under `sandbox.filesystem`, so Bash can't read the secrets store.
-- **`settings.retiredGrants`** lists a retired skill's grant still in a list (an older release's
+- **`settings.retiredGrants`** lists a retired skill's or tool's grant still in a list (an older release's
   `settings:` action can re-add one after a newer script mapped it): replace each `entry` with its
   `replacement` entries in the same `list` (a prefix rule keeps itself and gains the successors it
-  no longer reaches), and drop a successor from `allow` when it also sits in `ask` or `deny`. The retired names live in `mcp-server/src/shared/retired-skills.ts`.
+  no longer reaches), and drop a successor from `allow` when it also sits in `ask` or `deny`. The retired names live in `RETIRED_SKILLS` and `RETIRED_TOOLS` in `mcp-server/src/shared/retired-skills.ts`.
 - **`settings.plansDirectory`** is the value to set, `null` when the home already has one or when the reports root sits outside the home (Claude Code ignores a plans folder outside the project).
 - **`settings.haikuModel`** is the value to set in `env.ANTHROPIC_DEFAULT_HAIKU_MODEL`, when the
   home has none or one an earlier release wrote; `null` when it is current or the operator's own.
+- **`settings.privacyEnvMissing`** lists init's privacy opt-outs that neither home file sets: add
+  each to `env` in `settings.json` as `"1"`. A key already present keeps its value, whatever it is.
+- **`settings.trafficKill`** finds `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, an earlier release's
+  default that also hides `/design`, artifacts and Remote Control. `home` lists the home files that
+  still set it: delete the key from each (it is the plugin's, like a retired grant, and `"0"`
+  doesn't undo it). `user: true` means `~/.claude/settings.json` sets it for every home on the
+  machine: never write that file; carry a `manual:` note telling the operator to delete the line.
 
 The script reads both home settings files as the one view Claude Code acts on, so an entry kept in
 `settings.local.json` is never reported missing. Read `$HOME_DIR/.claude/settings.json` once, union
-every list above and set `plansDirectory` and the Haiku-tier model in one in-memory merge, and write
-it with the Write tool, same as Step 7 does; no `jq`. Never remove or reorder an operator's entry;
-a retired grant is the plugin's, not theirs.
+every list above and set `plansDirectory`, the Haiku-tier model and the privacy opt-outs in one
+in-memory merge, and write it with the Write tool, same as Step 7 does; no `jq`. The traffic-kill
+deletion is the one edit that can reach `settings.local.json`, the same way. Never remove or
+reorder an operator's entry; a retired grant is the plugin's, not theirs.
 
 If a write fails with a permission error, the operator's sandbox protects the settings files from
 agent writes (a correct posture, and the default in some setups; both `settings.json` and
@@ -608,7 +644,7 @@ then on every write to the file the new rule names is judged as Instruction Pois
 Never transcribe the block or compare its prose by eye — generate and check it:
 
 ```bash
-DATA_DIR="$HOME_DIR/.state"; [ -f "$DATA_DIR/version.json" ] || [ -f "$DATA_DIR/knowledge.json" ] || DATA_DIR="$HOME_DIR/.kevin"
+DATA_DIR="$HOME_DIR/.state"
 bun "$PLUGIN_ROOT/skills/init/scripts/automode-block.ts" --home "$HOME_DIR" --check \
   --out "$DATA_DIR/updates/automode-block.md"
 ```
@@ -657,7 +693,13 @@ One concise summary:
 - the baseline reconcile, when it changed anything (stay silent when it didn't): the
   `.gitignore` lines added or rewritten, `plansDirectory` if set, and every `allow` and `ask`
   entry backfilled, named one by one (an operator who deleted a grant on purpose moves it to
-  `ask` to keep it out)
+  `ask` to keep it out), each privacy opt-out added, and the traffic kill removed from which file,
+  with `/design`, artifacts and Remote Control back from the next session
+- **Starting with `agent`, whenever the 0.9.0 report says the home has a subscription and the launcher is
+  installed:** "This agent has its own Claude subscription. From now on start it with `agent` from `<HOME_DIR>`
+  instead of `claude`. After you `/exit`, run `<launcher.reload>` or open a new terminal so your shell knows the
+  command. Plain `claude` still works for commands that need your claude.ai login, such as `claude remote-control`."
+  When the launcher isn't installed yet, say the same after the operator adds it.
 - **Codex hooks re-trust, whenever the regeneration reported `changed: true`:** "Run
   `/hooks` in your next Codex session from this home and trust the 4 Kevin entries;
   until then Codex starts without Kevin's context and captures nothing." Verbatim, every time.

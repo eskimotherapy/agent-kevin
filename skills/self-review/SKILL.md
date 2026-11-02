@@ -1,6 +1,6 @@
 ---
 name: self-review
-description: Monthly upkeep of the agent's brain and rules, with the operator. The brain pass finds decay (stale or dormant tasks, quiet projects, memory lines gone false, decisions worth keeping, outdated articles, old captures), asks about each with evidence and a recommendation, and applies the answers. The rules pass prunes the prompt surface, turns feedback into prompt, skill, or code-plan changes, and promotes generic rules to the plugin. Sync offers it when due. Triggers on "run a self-review", "clean up the brain", "what's gone stale", "prune your memory", "review your own instructions", or /self-review.
+description: Monthly upkeep of the agent's brain and rules, with the operator. The brain pass finds decay (stale or dormant tasks, quiet projects, memory lines gone false, decisions worth keeping, outdated articles, broken pins and stale surfaces, old captures), asks about each with evidence and a recommendation, and applies the answers. The rules pass prunes the prompt surface, turns feedback into prompt, skill, or code-plan changes, and promotes generic rules to the plugin. Sync offers it when due. Triggers on "run a self-review", "clean up the brain", "what's gone stale", "prune your memory", "review your own instructions", or /self-review.
 ---
 
 # Self-Review
@@ -38,13 +38,13 @@ Keep the agent's brain and context lean and correct, and close the feedback loop
 ## Begin
 
 ```bash
-HOME_DIR="${KEVIN_HOME:-$PWD}"
+HOME_DIR="${AGENT_HOME:-$PWD}"
 [ -f "$HOME_DIR/.state/version.json" ] || [ -f "$HOME_DIR/.state/knowledge.json" ] || echo "NOT_AN_AGENT_HOME: $HOME_DIR"
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
 bun "$PLUGIN_ROOT/skills/self-review/scripts/context-weight.ts" --home "$HOME_DIR"
 ```
 
-`NOT_AN_AGENT_HOME` → stop. When `$HOME_DIR/.kevin/` exists, the home predates 0.7.0: ask the operator to run `/agent-kevin:upgrade` first, which moves it to `.state/`. Otherwise ask them to relaunch from the agent home.
+`NOT_AN_AGENT_HOME` → stop and ask the operator to relaunch from the agent home.
 
 `context-weight.ts` prints the **always-loaded stack per host**, with bytes per file and a total. The two stacks differ: Claude Code loads the bridge, everything it `@`-imports (recursively, prose only: an `@path` inside a fenced block or a code span is not an import, and a bare `@word` that names no file is a mention), and every `.md` under `.claude/rules/` without a `paths:` scope; Codex loads `AGENTS.md` natively and gets the identity stack (SOUL, IDENTITY, USER, the knowledge index, the memory index, the task dashboard) from the SessionStart hook, never the bridge or the rules. A non-zero exit means an import did not resolve: fix or report that before using the totals. Record both totals as this sitting's baseline, before either pass changes anything; Finish reports the deltas. A rules-file deletion is a Claude-only saving; say so.
 

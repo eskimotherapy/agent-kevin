@@ -3,7 +3,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFile
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { AGENT_SLUG } from '@/config';
-import { LEGACY_RUNTIME_DIR } from '@/shared/naming';
+import { RUNTIME_DIR, pluginName } from '@/shared/naming';
 
 // One hermetic HOME for the whole pipeline, overriding the preload's throwaway home so
 // capture and compile share a tree this file can assert against. `config` resolves paths live,
@@ -28,8 +28,12 @@ let STATE_PATH: string;
 
 beforeAll(async () => {
   mkdirSync(SESSIONS, { recursive: true });
-  mkdirSync(resolve(HOME, `${LEGACY_RUNTIME_DIR}`), { recursive: true });
-  writeFileSync(resolve(HOME, `${LEGACY_RUNTIME_DIR}`, 'version.json'), '{}\n'); // isInitialized() gate — the marker file marks this agent's home
+  mkdirSync(resolve(HOME, RUNTIME_DIR), { recursive: true });
+  writeFileSync(
+    resolve(HOME, RUNTIME_DIR, 'version.json'),
+    `${JSON.stringify({ plugin: pluginName() })}
+`
+  ); // isInitialized() gate — the marker file marks this agent's home
   ({ captureSession } = await import('@/knowledge/session-capture'));
   ({ pickNext, markComplete, getStatus } = await import('@/knowledge/compile'));
   ({ hashBuffer } = await import('@/knowledge/utils'));
@@ -134,7 +138,11 @@ describe('incremental compile', () => {
     rmSync(STATE_PATH, { force: true });
     // A distinctive name so the prompt assertion below proves the value came
     // from IDENTITY.md, rather than matching the plugin-derived fallback.
-    writeFileSync(resolve(HOME, 'IDENTITY.md'), '# Identity\n\n## Who\n\n- **Name:** Testbot\n', 'utf-8');
+    writeFileSync(
+      resolve(HOME, 'IDENTITY.md'),
+      '# Identity\n\n## Who\n\n- **Name:** Testbot\n- **Formerly:** Scout\n',
+      'utf-8'
+    );
     writeFileSync(dayFile, `# Session Log: 2026-06-01\n\n${entry('09:00', 'aaa11111', '1–2', 'first topic')}`, 'utf-8');
   });
 
@@ -147,6 +155,8 @@ describe('incremental compile', () => {
     // memory. An unresolved {{agentName}} would teach the wiki the wrong name.
     expect(item?.prompt).toContain('Testbot');
     expect(item?.prompt).not.toContain('{{');
+    // Raw input from before a rename says the old name; the compiler must read it as this agent.
+    expect(item?.prompt).toContain('this agent was called Scout');
     expect((await markComplete(item!.itemId)).promoted).toBe(true);
   });
 

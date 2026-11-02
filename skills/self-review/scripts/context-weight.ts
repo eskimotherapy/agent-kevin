@@ -8,16 +8,15 @@
  *
  * Usage: context-weight.ts [--home <dir>]   (else the agent's home variable, else the cwd)
  */
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
-import { agentKeyName } from '../../../mcp-server/src/shared/naming';
+import { readText } from '../../../mcp-server/src/shared/text';
 
 const args = process.argv.slice(2);
 const homeFlag = args.indexOf('--home') === -1 ? undefined : args[args.indexOf('--home') + 1];
-// The config module resolves the home from the agent's own variable, so an explicit --home is
-// exported under that name before the module loads; a fork with another prefix still works.
-if (homeFlag) process.env[agentKeyName('HOME')] = resolve(homeFlag);
+// The config module resolves the home from AGENT_HOME, so an explicit --home is exported before it loads.
+if (homeFlag) process.env.AGENT_HOME = resolve(homeFlag);
 const { FILES, FOLDERS, staticContextFiles } = await import('../../../mcp-server/src/config');
 const { agentHomePath, isAgentHome } = await import('../../../mcp-server/src/shared/env');
 
@@ -40,8 +39,7 @@ const IMPORT_DEPTH = 5;
  *  (`@README`); one that does not resolve is an import only when it looks like a path, so a bare
  *  word such as `@Observable` in a task title is a mention rather than an unresolved import. */
 const importsOf = (path: string): string[] => {
-  const prose = readFileSync(path, 'utf-8')
-    .replace(/\r\n/g, '\n')
+  const prose = readText(path)
     .replace(/^ {0,3}(([`~])\2{2,})[^\n]*\n[\s\S]*?^ {0,3}\1\2*[ \t]*$/gm, '')
     .replace(/^ {0,3}([`~])\1{2,}[\s\S]*$/m, '')
     .replace(/`[^`\n]*`/g, '');
@@ -58,9 +56,8 @@ const importsOf = (path: string): string[] => {
 /** A rule is scoped when its leading YAML frontmatter has a top-level `paths` key; frontmatter
  *  that does not parse scopes nothing, so the file counts as always loaded. */
 const isScoped = (text: string): boolean => {
-  const normalised = text.replace(/\r\n/g, '\n');
-  if (!normalised.startsWith('---\n')) return false;
-  const frontmatter = normalised.slice(4).split('\n---')[0];
+  if (!text.startsWith('---\n')) return false;
+  const frontmatter = text.slice(4).split('\n---')[0];
   try {
     const parsed: unknown = Bun.YAML.parse(frontmatter);
     return typeof parsed === 'object' && parsed !== null && 'paths' in parsed;
@@ -75,7 +72,7 @@ const unscopedRules = (): string[] => {
   return readdirSync(dir, { recursive: true, encoding: 'utf-8' })
     .filter((name) => name.endsWith('.md'))
     .map((name) => join(dir, name))
-    .filter((path) => !isScoped(readFileSync(path, 'utf-8')));
+    .filter((path) => !isScoped(readText(path)));
 };
 
 const stack = (roots: string[], followImports: boolean): Stack => {

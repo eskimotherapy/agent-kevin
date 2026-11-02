@@ -69,6 +69,8 @@ export const parseBrain = (text: string): BrainCounts | null => {
     decisions: count(counts.decisions),
     staleArticles: count(counts.staleArticles),
     oldCaptureFiles: count(counts.oldCaptureFiles),
+    brokenPins: count(counts.brokenPins),
+    staleSurfaces: count(counts.staleSurfaces),
     oldestWaiting: typeof counts.oldestWaiting === 'string' ? counts.oldestWaiting : null
   };
 };
@@ -100,7 +102,7 @@ const tallyAction = (actions: SyncActions, name: string, resultText: string): Sy
   }
 };
 
-export const startRun = (now: number, before: SyncSnapshot | null): SyncRun => ({
+export const startRun = (now: number, before: SyncSnapshot | null, owner: string): SyncRun => ({
   status: 'running',
   startedAt: now,
   phase: -1,
@@ -109,8 +111,16 @@ export const startRun = (now: number, before: SyncSnapshot | null): SyncRun => (
   actions: NO_ACTIONS,
   before,
   after: null,
-  endedAt: null
+  endedAt: null,
+  owner,
+  loops: [owner]
 });
+
+/**
+ * An agent spawned from one of the run's loops works on the sync too.
+ */
+export const joined = (run: SyncRun, parent: string, child: string): SyncRun =>
+  run.loops.includes(parent) ? { ...run, loops: [...run.loops, child] } : run;
 
 const closePhase = (run: SyncRun, now: number): SyncRun =>
   run.phase < 0

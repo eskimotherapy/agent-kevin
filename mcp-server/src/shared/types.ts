@@ -115,6 +115,7 @@ export interface TaskFrontmatter {
   depends_on: string[];
   blocked_by: string;
   parent: string;
+  issue: string;
   closed: string;
 }
 
@@ -159,6 +160,13 @@ export interface CreateTaskOptions {
   checklist?: string[];
 }
 
+export interface UpdateTaskOptions extends Partial<Omit<TaskFrontmatter, 'id' | 'schema' | 'created'>> {
+  /**
+   * Replaces the Description section's text; checklist and thread are kept.
+   */
+  description?: string;
+}
+
 /**
  * Thrown when a task mutation writes to disk but the re-read shows a different
  * value than requested. Indicates serialization round-trip drift, partial write,
@@ -192,6 +200,11 @@ export interface ToolDef<Shape extends z.ZodRawShape = z.ZodRawShape> {
   inputSchema: Shape;
   /** MCP `_meta` published with the tool; `anthropic/maxResultSizeChars` lifts Claude Code's per-result cap. */
   meta?: Record<string, unknown>;
+  /**
+   * Runs only behind an approval prompt: the server refuses the call while the home's
+   * `permissions.ask` lacks the tool, since auto mode would otherwise approve it unseen.
+   */
+  askOnly?: true;
   handler: (args: z.infer<z.ZodObject<Shape>>) => Promise<unknown>;
 }
 

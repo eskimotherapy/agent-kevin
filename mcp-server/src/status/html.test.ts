@@ -1,23 +1,26 @@
 import { describe, expect, test } from 'bun:test';
+import { THEME_BLOCK } from '@/shared/theme';
 import type { StatusSnapshot, TaskRef } from './collect';
-import { buildFocusView } from './focus';
-import { readFocusData } from './focus-data';
+import { buildAttentionView } from './attention';
+import { readAttentionData } from './attention-data';
 // html-render is pure by design (see its header), so this suite needs no filesystem or HOME.
 import { escapeHtml } from './html-primitives';
 import { PAGES, renderDashboardHtml } from './html-render';
 
-const emptyFocus = buildFocusView({
+const emptyAttention = buildAttentionView({
   project: '',
   home: '/tmp/home',
   tasks: [],
   goals: { daily: [], weekly: [], monthly: [] },
   roadmaps: [],
+  pins: [],
   snapshot: null,
   self: new Set(['user']),
   operator: 'Alex',
   today: '2026-06-15',
   generatedAt: '09:00',
   markdownUrl: 'obsidian://open?path={path}',
+  projectHues: {},
   timeZone: 'UTC'
 });
 
@@ -31,6 +34,7 @@ const taskRef = (overrides: Partial<TaskRef> = {}): TaskRef => ({
   updated: '2026-06-10',
   dependsOn: [],
   blockedBy: '',
+  issue: '',
   comments: 0,
   path: 'projects/life-os/tasks/lo-001-a-perfectly-normal-task.md',
   ...overrides
@@ -54,13 +58,15 @@ const makeSnapshot = (overrides: Partial<StatusSnapshot> = {}): StatusSnapshot =
     history: { state: 'off', gitDir: null, lastCommit: null }
   },
   markdownUrl: 'obsidian://open?path={path}',
+  projectHues: {},
   surfaces: [],
+  pinned: [],
   persona: {
     name: 'Kevin',
     kind: 'AI assistant (Claude Code plugin)',
     vibe: 'Sharp but approachable, slightly funny.',
     emoji: '🍌',
-    avatar: '.claude/assets/kevin-avatar.jpg',
+    avatar: 'assets/kevin-avatar.jpg',
     bio: 'A personal AI assistant that runs as a Claude Code plugin.',
     identitySections: [{ title: 'Core Role', lines: ['General-purpose personal assistant'] }],
     soulSections: [{ title: 'Vibe', lines: ['Concise by default. Walls of text are a crime.'] }]
@@ -237,7 +243,8 @@ const makeSnapshot = (overrides: Partial<StatusSnapshot> = {}): StatusSnapshot =
         updatedAt: '2026-06-10',
         description: 'Agentic personal AI operating system.',
         roadmap: '',
-        focus: ''
+        attention: '',
+        pins: []
       }
     ],
     overdueList: [],
@@ -316,7 +323,7 @@ const makeSnapshot = (overrides: Partial<StatusSnapshot> = {}): StatusSnapshot =
   ],
   reportsTotal: 12,
   radarLatest: null,
-  focus: emptyFocus,
+  attention: emptyAttention,
   changelog: [],
   health: { overdue: 0, pendingCompiles: 0, logErrors: 0, missingImports: 0, malformedTasks: 0, ok: true },
   ...overrides
@@ -354,12 +361,12 @@ describe('renderDashboardHtml', () => {
         radarLatest: {
           date: '2026-06-16',
           time: '08:59',
-          title: 'Where am I',
-          href: 'reports/radar/2026-06-16-0859-where-am-i.md',
+          title: 'Checkpoints',
+          href: 'reports/radar/2026-06-16-0859-checkpoints.md',
           html: '<p>digest</p>',
           sessions: [
             {
-              title: 'Add report writing to where-am-i skill',
+              title: 'Add report writing to the checkpoint skill',
               timeAgo: '10m ago',
               summary: 'The anchor session for the radar feature.',
               resume: 'claude --resume 46417511-9cd9-4170-83a6-fa05f62e7e72',
@@ -376,18 +383,18 @@ describe('renderDashboardHtml', () => {
     expect(html).toContain('Tasks touched');
     // The Ongoing feed's Sessions group now comes from the radar digest, with
     // the session's tasks/plans + resume grouped in a .radar-meta box.
-    expect(html).toContain('Add report writing to where-am-i skill');
+    expect(html).toContain('Add report writing to the checkpoint skill');
     expect(html).toContain('claude --resume 46417511-9cd9-4170-83a6-fa05f62e7e72');
     expect(html).toContain('<div class="radar-meta">');
     expect(html).toContain('>lo-001</a> A task');
   });
 
-  test("today opens on Focus, drawn with the focus page's lanes and stylesheet, and the Plan tab is gone", () => {
+  test("today opens on Attention, drawn with the attention page's lanes and stylesheet, and the Plan tab is gone", () => {
     const task = (id: string, horizon: string, status: 'active' | 'open' = 'active', due = '') => ({
       frontmatter: {
         schema: 1,
         id,
-        title: `Focus task ${id}`,
+        title: `Attention task ${id}`,
         type: 'task' as const,
         status,
         priority: 'P1' as const,
@@ -401,6 +408,7 @@ describe('renderDashboardHtml', () => {
         depends_on: [],
         blocked_by: '',
         parent: '',
+        issue: '',
         closed: ''
       },
       description: '',
@@ -408,7 +416,7 @@ describe('renderDashboardHtml', () => {
       thread: [],
       filePath: `/tmp/home/projects/life-os/tasks/${id}.md`
     });
-    const focus = buildFocusView({
+    const attention = buildAttentionView({
       project: '',
       home: '/tmp/home',
       tasks: [
@@ -418,6 +426,7 @@ describe('renderDashboardHtml', () => {
       ],
       goals: { daily: [], weekly: ['Ship the radar'], monthly: [] },
       roadmaps: [],
+      pins: [],
       snapshot: {
         fetchedAt: '2026-06-15T08:30:00Z',
         groups: [
@@ -429,28 +438,29 @@ describe('renderDashboardHtml', () => {
       today: '2026-06-15',
       generatedAt: '09:00',
       markdownUrl: 'obsidian://open?path={path}',
+      projectHues: {},
       timeZone: 'UTC'
     });
-    const html = renderDashboardHtml(makeSnapshot({ focus }));
+    const html = renderDashboardHtml(makeSnapshot({ attention }));
     const today = html.slice(html.indexOf('data-page="today"'), html.indexOf('data-page="tasks"'));
-    expect(today).toContain('<button class="subtab active" data-subtab="focus">Focus</button>');
+    expect(today).toContain('<button class="subtab active" data-subtab="attention">Attention</button>');
     expect(today).not.toContain('data-subtab="plan"');
-    expect(today).toContain('data-nav="today/focus/focus-carried"');
+    expect(today).toContain('data-nav="today/attention/attention-carried"');
     expect(today).toContain(
       '<div class="stat"><div class="top"><span class="num">0</span><span class="lab">milestones</span>'
     );
-    expect(today).not.toContain('data-nav="today/focus/focus-roadmap"');
+    expect(today).not.toContain('data-nav="today/attention/attention-roadmap"');
     expectTilesLand(html);
-    expect(today).toContain('<div class="focusview"><div class="lanes"><section id="focus-today" class="now today');
+    expect(today).toContain('<div class="attentionview"><div class="lanes"><section id="attention-today" class="now today');
     expect(today).toContain('<li class="row" data-row data-cat="life-os"><span class="mark">1</span>');
-    expect(today).toContain('Focus task lo-101');
+    expect(today).toContain('Attention task lo-101');
     expect(today).toContain('from Fri 12');
     expect(today).toContain('GitHub can&#39;t read 2 repos');
     expect(today).toContain('pulled 08:30');
     expect(today).toContain('<span class="lab">due, not planned</span></div><div class="cap">83d overdue</div>');
-    expect(readFocusData(html)?.lanes.today.map((item) => item.id)).toEqual(['lo-101']);
-    expect(html).toContain('.focusview .lanes {');
-    expect(html).not.toContain('{{FOCUS_CSS}}');
+    expect(readAttentionData(html)?.lanes.today.map((item) => item.id)).toEqual(['lo-101']);
+    expect(html).toContain('.attentionview .lanes {');
+    expect(html).not.toContain('{{ATTENTION_CSS}}');
   });
 
   test('tasks agenda leads with what is in flight, lists each task once, and its stats open the right tab', () => {
@@ -458,7 +468,7 @@ describe('renderDashboardHtml', () => {
     const html = renderDashboardHtml(base);
     const tasksPage = html.slice(html.indexOf('data-page="tasks"'), html.indexOf('data-page="projects"'));
     expect(tasksPage).toContain('▶ In flight');
-    expect(tasksPage).toContain('data-nav="tasks/attention/attention-blocked"');
+    expect(tasksPage).toContain('data-nav="tasks/stuck/stuck-blocked"');
     expectTilesLand(html);
     base.tasks.activeList.forEach((ref) => {
       const agenda = tasksPage.slice(0, tasksPage.indexOf('data-subpanel="attention"'));
@@ -535,9 +545,23 @@ describe('renderDashboardHtml', () => {
     expect(html).toContain('ab-016 decided; spec reworked.');
   });
 
+  test("the sidebar banner carries the agent's own name and emoji", () => {
+    const base = makeSnapshot();
+    const renamed = renderDashboardHtml({ ...base, persona: { ...base.persona, name: 'Scout', emoji: '🦉' } });
+    expect(renamed).toContain('===SCOUT=== 🦉');
+    expect(renamed).not.toContain('===KEVIN===');
+    const noEmoji = renderDashboardHtml({ ...base, persona: { ...base.persona, name: 'Scout', emoji: '' } });
+    expect(noEmoji).toContain('===SCOUT=== 🍌');
+    const unfilled = renderDashboardHtml({
+      ...base,
+      persona: { ...base.persona, name: 'Scout', emoji: '{{AGENT_EMOJI}}' }
+    });
+    expect(unfilled).toContain('===SCOUT=== 🍌');
+  });
+
   test('persona page renders Kevin from IDENTITY/SOUL, not file names', () => {
     const html = renderDashboardHtml(makeSnapshot());
-    expect(html).toContain('src=".claude/assets/kevin-avatar.jpg"');
+    expect(html).toContain('src="assets/kevin-avatar.jpg"');
     expect(html).toContain('Sharp but approachable, slightly funny.');
     expect(html).toContain('A personal AI assistant that runs as a Claude Code plugin.');
     expect(html).toContain('Concise by default. Walls of text are a crime.');
@@ -613,16 +637,6 @@ describe('renderDashboardHtml', () => {
     expect(html).toContain('The agent home directory');
   });
 
-  test("this agent's KEVIN_* override key still carries its AGENT_* tooltip", () => {
-    const html = renderDashboardHtml(
-      makeSnapshot({
-        settings: { ...makeSnapshot().settings, env: [{ key: 'KEVIN_HOME', value: '/tmp/home', scope: 'user' }] }
-      })
-    );
-    expect(html).toContain('KEVIN_HOME');
-    expect(html).toContain('The agent home directory');
-  });
-
   test('markdown files open through Obsidian URIs', () => {
     const html = renderDashboardHtml(makeSnapshot());
     expect(html).toContain(
@@ -655,25 +669,43 @@ describe('renderDashboardHtml', () => {
       })
     );
     expect(html).toContain(
-      `<a href="obsidian://open?path=${encodeURIComponent('/tmp/home/projects/life-os/roadmap.html')}">Project roadmap</a>`
+      `<a href="obsidian://open?path=${encodeURIComponent('/tmp/home/projects/life-os/roadmap.html')}">Roadmap</a>`
     );
+    expect(html).toMatch(/<summary>[\s\S]*?<span class="proj-link">🗺️ <a [^>]+>Roadmap<\/a><\/span>[\s\S]*?<\/summary>/);
   });
 
-  test('a project card links its own focus page when it has one', () => {
+  test('a project card links its own attention page when it has one', () => {
     const base = makeSnapshot();
     const html = renderDashboardHtml(
       makeSnapshot({
-        tasks: { ...base.tasks, byProject: [{ ...base.tasks.byProject[0], focus: 'projects/life-os/focus.html' }] }
+        tasks: { ...base.tasks, byProject: [{ ...base.tasks.byProject[0], attention: 'projects/life-os/attention.html' }] }
       })
     );
     expect(html).toContain(
-      `<a href="obsidian://open?path=${encodeURIComponent('/tmp/home/projects/life-os/focus.html')}">Project focus</a>`
+      `<a href="obsidian://open?path=${encodeURIComponent('/tmp/home/projects/life-os/attention.html')}">Attention</a>`
     );
   });
 
-  test('a project card without a roadmap renders no roadmap row', () => {
+  test("a project card counts its pins when collapsed and lists them above its tasks when open", () => {
+    const base = makeSnapshot();
+    const pin = { title: 'Migration plan', icon: '📐', path: 'reports/plans/migration.md' };
+    const html = renderDashboardHtml(
+      makeSnapshot({ tasks: { ...base.tasks, byProject: [{ ...base.tasks.byProject[0], pins: [pin] }] } })
+    );
+    expect(html).toMatch(/<summary>[\s\S]*?📌 1<\/span>[\s\S]*?<\/summary>/);
+    expect(html).toContain(
+      `<div class="proj-tasks"><h3 class="group">📌 Pinned · 1</h3><div class="row" data-row data-cat="pinned"><span style="flex:none">📐</span><span class="grow"><a href="obsidian://open?path=${encodeURIComponent('/tmp/home/reports/plans/migration.md')}">Migration plan</a></span></div><h3 class="group">▶ Active`
+    );
+  });
+
+  test("a project's README hue colors its card and chips instead of its name's hash", () => {
+    const html = renderDashboardHtml(makeSnapshot({ projectHues: { 'life-os': 121 } }));
+    expect(html).toContain('<span class="proj-dot" style="background:hsl(121, 55%, 62%)"></span><span class="proj-name">life-os</span>');
+  });
+
+  test('a project card without a roadmap renders no roadmap link', () => {
     const html = renderDashboardHtml(makeSnapshot());
-    expect(html).not.toContain('Project roadmap');
+    expect(html).not.toContain('class="proj-link"');
   });
 
   test('system logs tab carries the scrollable tail', () => {
@@ -725,7 +757,9 @@ describe('renderDashboardHtml', () => {
         operator: { ...base.operator, name: '<b>Alex</b>' },
         tasks: {
           ...base.tasks,
-          activeList: [taskRef({ title: hostile, blockedBy: '<img src=x onerror=alert(1)>' })],
+          activeList: [
+            taskRef({ title: hostile, blockedBy: '<img src=x onerror=alert(1)>', issue: 'javascript:alert(1)' })
+          ],
           queue: [taskRef({ title: hostile, path: 'projects/x/tasks/"onmouseover="alert(1)' })]
         }
       })
@@ -733,11 +767,13 @@ describe('renderDashboardHtml', () => {
     expect(html).not.toContain(hostile);
     expect(html).not.toContain('<img src=x');
     expect(html).not.toContain('<b>Alex</b>');
+    expect(html).not.toContain('javascript:');
     expect(html).toContain('Fix &lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; co');
   });
 
   test('loads zero external resources; outbound links open new tabs', () => {
     const html = renderDashboardHtml(makeSnapshot());
+    expect(html).toContain(THEME_BLOCK);
     // No auto-loaded remote resources — scripts, stylesheets, images, fonts.
     expect(html).not.toMatch(/<script[^>]+src=/);
     expect(html).not.toMatch(/<link [^>]*href="https?:/);
@@ -893,7 +929,7 @@ describe('renderDashboardHtml', () => {
     expect(status).toContain('All static imports present.');
     expect(status).toContain('data-nav="system/logs"');
     // Stale is informational: linked for review but never trips the badge.
-    expect(status).toContain('data-nav="tasks/attention"');
+    expect(status).toContain('data-nav="tasks/stuck"');
     expect(html).toContain('class="badge ok"');
     // Hidden page: routes but earns no sidebar item.
     expect(html).not.toContain('class="nav-item" data-nav="status"');
@@ -927,7 +963,7 @@ describe('surfaces', () => {
 
   test('appTab surfaces open through the markdownUrl app template', () => {
     const html = renderDashboardHtml(
-      makeSnapshot({ surfaces: [{ title: 'Roadmap', href: '/home/kevin/roadmap.html', icon: '🧭', appTab: true }] })
+      makeSnapshot({ surfaces: [{ title: 'Roadmap', href: '/home/kevin/roadmap.html', icon: '🗺️', appTab: true }] })
     );
     expect(html).toContain(
       `<a class="nav-item" href="obsidian://open?path=${encodeURIComponent('/home/kevin/roadmap.html')}">`
@@ -938,6 +974,60 @@ describe('surfaces', () => {
   test('no discovered surfaces renders no Surfaces group', () => {
     const html = renderDashboardHtml(makeSnapshot());
     expect(html).not.toContain('<div class="nav-group">');
+  });
+
+  test('pinned reports render under their own Pinned group after Surfaces', () => {
+    const html = renderDashboardHtml(
+      makeSnapshot({
+        surfaces: [{ title: 'Roadmap', href: '/home/kevin/roadmap.html', icon: '🗺️', appTab: true }],
+        pinned: [{ title: 'Security plan', href: '/home/kevin/reports/security/plan.html', icon: '🛡️', appTab: true }]
+      })
+    );
+    expect(html.indexOf('<div class="nav-group">Pinned</div>')).toBeGreaterThan(
+      html.indexOf('<div class="nav-group">Surfaces</div>')
+    );
+    expect(html).toContain(
+      `href="obsidian://open?path=${encodeURIComponent('/home/kevin/reports/security/plan.html')}"`
+    );
+  });
+
+  test("the Brain page's SessionStart list leads with the date and shows each entry's note", () => {
+    const base = makeSnapshot();
+    const html = renderDashboardHtml(
+      makeSnapshot({
+        context: {
+          ...base.context,
+          dynamic: { date: 'Monday, October 12, 2026', bytes: 500, entries: [{ label: 'pinned reports', status: 'off', bytes: 0, note: 'none pinned' }] }
+        }
+      })
+    );
+    expect(html).toContain("today's date <span class=\"dim\">Monday, October 12, 2026</span>");
+    expect(html).toContain('pinned reports <span class="dim">none pinned</span>');
+  });
+
+  test('the Reports page leads with the pins and filters to them with a Pinned chip', () => {
+    const pin = { title: 'Security plan', href: '/home/kevin/reports/security/plan.html', icon: '🛡️', appTab: true };
+    const html = renderDashboardHtml(makeSnapshot({ pinned: [pin] }));
+    expect(html).toContain('data-catfilter="pinned"');
+    expect(html).toContain('<h3 class="group">📌 Pinned</h3><div class="row" data-row data-cat="pinned">');
+    expect(html).not.toContain('No reports yet');
+  });
+
+  test("the Reports page's Pinned group lists project pins after the global ones, each with its project", () => {
+    const base = makeSnapshot();
+    const global = { title: 'Security plan', href: '/home/kevin/reports/security/plan.html', icon: '🛡️', appTab: true };
+    const projectPin = { title: 'Migration plan', icon: '📐', path: 'reports/plans/migration.md' };
+    const html = renderDashboardHtml(
+      makeSnapshot({
+        pinned: [global],
+        reports: [],
+        tasks: { ...base.tasks, byProject: [{ ...base.tasks.byProject[0], pins: [projectPin] }] }
+      })
+    );
+    const reports = html.slice(html.indexOf('<h3 class="group">📌 Pinned</h3>'));
+    expect(reports.indexOf('Security plan')).toBeLessThan(reports.indexOf('Migration plan'));
+    expect(reports).toMatch(/Migration plan<\/a><\/span><span class="chip proj"><i [^>]+><\/i>life-os<\/span>/);
+    expect(html).toContain('📌 Pinned <span class="dim">2</span>');
   });
 
   test('title and href are escaped', () => {

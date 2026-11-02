@@ -1,11 +1,11 @@
 # Week — set it on Monday, score it on Friday (`/goals week`)
 
-The week gets set and scored in one place, so the week's tasks and the Weekly Goals in `TASKS.md` are the same list. The focus skill's [standup](../../../focus/references/playbooks/standup.md) playbook runs the quick set on Monday and the score on Friday; `/goals week` sets the week, except on a Friday or when asked to score it, when it [scores it](#score-the-week-friday-or-score-the-week); "plan the week" sets it any day. `/goals week interview`, "set my weekly goals", or sync's weekly nudge runs the [interview](#set-the-week-in-depth-the-interview) instead. Either one stamps the week, so a Monday standup that set it clears the nudge.
+The week gets set and scored in one place, so the week's tasks and the Weekly Goals in `TASKS.md` are the same list. The attention skill's [standup](../../../attention/references/playbooks/standup.md) playbook runs the quick set on Monday and the score on Friday; `/goals week` sets the week, except on a Friday or when asked to score it, when it [scores it](#score-the-week-friday-or-score-the-week); "plan the week" sets it any day. `/goals week interview`, "set my weekly goals", or sync's weekly nudge runs the [interview](#set-the-week-in-depth-the-interview) instead. Either one stamps the week, so a Monday standup that set it clears the nudge.
 
 ## Set the week (Monday, or "plan the week")
 
-1. Call `focus_write` with no arguments for the lanes, the roadmap, and `planned.week`.
-2. **Propose two or three week goals**, starting from the roadmap milestones `focus_write` returns under `roadmap` (slipped first), then the carried-over lane, the week lane, the Weekly Goals already in `TASKS.md`, and the work already in flight. Each goal names its task and what done looks like.
+1. Call `attention_write` with no arguments for the lanes, the roadmap, and `planned.week`.
+2. **Propose two or three week goals**, starting from the roadmap milestones `attention_write` returns under `roadmap` (slipped first), then the carried-over lane, the week lane, the Weekly Goals already in `TASKS.md`, and the work already in flight. Each goal names its task and what done looks like.
 3. Confirm with one multi-select `AskUserQuestion`.
 4. [Apply the week](#apply-the-week) with the chosen goals.
 5. In a standup, add `## This week` above `Next`, one line per goal: **the deliverable**, what done means. Otherwise reply with the goals and the refresh card's WEEK line.
@@ -77,7 +77,7 @@ If the user confirms, [apply the week](#apply-the-week) with the goals. Carry th
 
 ## Score the week (Friday, or "score the week")
 
-1. Score every task `focus_write` returns under `planned.week` (planned for the week or one of its days, archived ones included): ✅ done, 🟡 partial (active, moved), or ❌ missed, with one clause of why for every miss.
+1. Score every task `attention_write` returns under `planned.week` (planned for the week or one of its days, archived ones included): ✅ done, 🟡 partial (active, moved), or ❌ missed, with one clause of why for every miss.
 2. Ask where each open one goes: next week (`horizon: next-week`), later, or dropped (cancel it). Apply the answers with `task_update`.
 3. In a standup, add `## Week score` above `Next`; otherwise reply with the score. The misses are the useful part, because they show where the week was overcommitted or stuck; say them plainly.
 
@@ -87,7 +87,7 @@ Skip the week frame on a quiet week the operator says doesn't need one.
 
 One procedure, so the week's tasks and `TASKS.md` never drift apart:
 
-1. **Plan the tasks.** `task_update` each goal's task to `horizon: week`. A goal with no task yet goes through the focus skill's [add](../../../focus/references/playbooks/add.md) flow first (one confirming question), then gets the same horizon.
+1. **Plan the tasks.** `task_update` each goal's task to `horizon: week`. A goal with no task yet goes through the attention skill's [add](../../../attention/references/playbooks/add.md) flow first (one confirming question), then gets the same horizon.
 2. **Write the Weekly Goals block.** In `<HOME>/projects/TASKS.md`, replace only the `## Weekly Goals` block inside the `<!-- GOALS:START -->…<!-- GOALS:END -->` markers: from `## Weekly Goals` up to (not including) the next `##` heading or `<!-- GOALS:END -->`. Leave the other goal blocks and everything outside the markers untouched; the task sections are rebuilt on every task change.
 
    ```markdown

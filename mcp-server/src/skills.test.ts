@@ -1,9 +1,10 @@
 import { describe, expect, test } from 'bun:test';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
-import { LEGACY_RUNTIME_DIR, RUNTIME_DIR } from '@/shared/naming';
+import { RUNTIME_DIR } from '@/shared/naming';
 import { routerPlaybooks } from '@/shared/playbooks';
-import { RETIRED_SKILLS } from '@/shared/retired-skills';
+import { RETIRED_SKILLS, RETIRED_TOOLS } from '@/shared/retired-skills';
+import { TOOL_MODULES } from '@/tools/modules';
 import { PHASES } from '../../mods/sync/phases';
 
 const ROOT = resolve(import.meta.dir, '..', '..');
@@ -104,10 +105,10 @@ describe('skills', () => {
     .filter((skill) => existsSync(join(SKILLS, skill, 'references')))
     .flatMap((skill) => markdownFiles(join(SKILLS, skill, 'references')).map((file) => ({ skill, file })));
 
-  // The data dir moved to the shared `.state` in 0.7.0. The old name survives only beside the new one (the
-  // checks that keep a home working until its upgrade moves it) or beside the release it belongs to.
+  // The data dir moved to the shared `.state` in 0.7.0. The old name survives only beside the new one (init's
+  // stop for a home that never moved) or beside the release it belongs to.
   test('skill and template text names the old data dir only beside .state or a release', () => {
-    const legacy = new RegExp(`\\${LEGACY_RUNTIME_DIR}(?![\\w.\\]])`);
+    const legacy = /\.kevin(?![\w.\]])/;
     const files = [
       ...markdownFiles(SKILLS),
       ...markdownFiles(join(ROOT, 'templates')),
@@ -159,7 +160,22 @@ describe('retired skills', () => {
   });
 });
 
-describe.each(['briefing', 'engineer', 'focus', 'goals', 'media', 'project', 'seed', 'self-review', 'seo', 'tax'])(
+describe('retired tools', () => {
+  test('every successor is a live tool, never another retired one', async () => {
+    const modules = await Promise.all(
+      TOOL_MODULES.map(
+        async (name) => ((await import(`@/tools/${name}`)) as { tools?: Array<{ name: string }> }).tools ?? []
+      )
+    );
+    const live = modules.flat().map((tool) => tool.name);
+    expect(
+      Object.values(RETIRED_TOOLS).filter((tool) => !live.includes(tool) || Object.hasOwn(RETIRED_TOOLS, tool))
+    ).toEqual([]);
+    expect(Object.keys(RETIRED_TOOLS).filter((retired) => live.includes(retired))).toEqual([]);
+  });
+});
+
+describe.each(['attention', 'briefing', 'engineer', 'goals', 'helpdesk', 'media', 'project', 'seed', 'self-review', 'seo', 'tax'])(
   '%s help',
   (skill) => {
     test('lists every playbook the router names', () => {

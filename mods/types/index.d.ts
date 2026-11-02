@@ -35,6 +35,8 @@ export interface BrainCounts {
   decisions: number;
   staleArticles: number;
   oldCaptureFiles: number;
+  brokenPins: number;
+  staleSurfaces: number;
   oldestWaiting: string | null;
 }
 
@@ -70,6 +72,10 @@ export interface SyncRun {
   before: SyncSnapshot | null;
   after: SyncSnapshot | null;
   endedAt: number | null;
+  /** The loop that loaded sync; the run ends with one of its turns. */
+  owner: string;
+  /** The loops doing the sync: the owner and every agent spawned from one of them. */
+  loops: string[];
 }
 
 export interface SyncHistoryEntry {
@@ -107,16 +113,61 @@ export interface NoticeActing {
   at: number;
 }
 
+/**
+ * A report this conversation wrote, edited or attached, as the store keeps it.
+ */
+export interface SessionReport {
+  title: string;
+  path: string;
+}
+
+/**
+ * One row of the /reports band: the page beside the card when there is one, else the card.
+ */
+export interface ReportRow {
+  shownPath: string;
+  /** Absent when it would only repeat the file name. */
+  title?: string;
+}
+
+export interface Queue {
+  pending: string[];
+  isBusy: boolean;
+  /** Set when a turn was stopped or failed; the next turn that ends normally resumes the queue. */
+  isPaused: boolean;
+}
+
+/**
+ * The /task card: one task, laid out for the row above the prompt.
+ */
+export interface TaskCard {
+  id: string;
+  title: string;
+  status: string;
+  priority?: string;
+  project?: string;
+  due?: { label: string; daysLate: number };
+  /** The description's first paragraph as plain text. */
+  summary?: string;
+  checklist?: { done: number; total: number };
+  href: string;
+}
+
 declare module 'claude-code' {
   interface PluginState {
     'agent-kevin': {
       syncRun: SyncRun | null;
       delivered: string[];
       manualsThisTurn: string[];
-      todayViews: Record<string, TodayView>;
+      todayBand: TodayView | null;
+      sessionBand: string | null;
+      reportsBand: ReportRow[] | null;
       syncTick: number;
       notices: Notice[];
       noticeActing: NoticeActing | null;
+      queue: Queue;
+      needsSetup: boolean;
+      taskCard: TaskCard | null;
     };
   }
 }

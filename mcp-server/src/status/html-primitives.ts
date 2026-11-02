@@ -1,5 +1,5 @@
 /**
- * Markup primitives shared by the dashboard and focus page renderers.
+ * Markup primitives shared by the dashboard and attention page renderers.
  */
 export const escapeHtml = (text: string): string =>
   text
@@ -8,6 +8,9 @@ export const escapeHtml = (text: string): string =>
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+
+/** A project's hue: the `hue:` its README sets, else the stable hue of its name. */
+export const projectHue = (name: string, hues: Readonly<Record<string, number>>): number => hues[name] ?? nameHue(name);
 
 /** Stable hue per name (djb2 hash, full-width before the mod, so similar
  *  names land far apart) — used for project and skill badges. */

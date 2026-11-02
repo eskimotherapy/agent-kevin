@@ -14,7 +14,7 @@ const fromEnv = (key: string, fallback: string) => expandTilde(env(key) || fallb
 // `AGENT_HOME` afterwards (a hook, the CLI, a test) silently lost, and a test suite could
 // be pointed at the operator's real brain by an unrelated import elsewhere.
 //
-// `agentHomePath()` is `AGENT_HOME` (or its per-agent override) when set, else the nearest
+// `agentHomePath()` is `AGENT_HOME` when set, else the nearest
 // home above cwd carrying this agent's data dir, else cwd (pre-init). The walk-up means a
 // server or hook launched inside a code repo still resolves the operator's home instead of
 // anchoring data-dir state and session captures to the repo. It caches its walk into
@@ -36,9 +36,9 @@ export interface SecretEntry {
 /**
  * Presence-only inventory of the secret store, for the dashboard. Env keys come
  * from what was loaded at boot (names only — values never leave config); the
- * Google OAuth files are checked on disk so a mid-session auth shows up without
- * a restart. Google rows appear only once the auth flow has created the dir, so
- * homes that never connect Google aren't shown empty rows.
+ * Google/Slack OAuth files are checked on disk so a mid-session auth shows up
+ * without a restart. Rows appear only once each auth flow has created its dir,
+ * so homes that never connect Google/Slack aren't shown empty rows.
  */
 export function listSecretEntries(): SecretEntry[] {
   const googleDir = resolve(secretsRoot(), 'google');
@@ -48,7 +48,11 @@ export function listSecretEntries(): SecretEntry[] {
         { name: 'google/tokens', present: existsSync(resolve(googleDir, 'google-tokens.json')) }
       ]
     : [];
-  return [...loadedSecretKeyNames().map((name) => ({ name, present: true })), ...google];
+  const slackDir = resolve(secretsRoot(), 'slack');
+  const slack = existsSync(slackDir)
+    ? [{ name: 'slack/tokens', present: existsSync(resolve(slackDir, 'slack-tokens.json')) }]
+    : [];
+  return [...loadedSecretKeyNames().map((name) => ({ name, present: true })), ...google, ...slack];
 }
 
 export const TIMEZONE = env('AGENT_TIMEZONE') || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
@@ -57,6 +61,12 @@ export const TIMEZONE = env('AGENT_TIMEZONE') || Intl.DateTimeFormat().resolvedO
  *  `.claude/settings.local.json` `env`. When set and different from `TIMEZONE`,
  *  the SessionStart context flags the operator as traveling. */
 export const HOME_TIMEZONE = env('AGENT_HOME_TIMEZONE') || '';
+
+/**
+ * Set by the subscription file's `env`, so a session can tell it started with that file:
+ * Claude Code keeps the token itself out of hook and tool environments.
+ */
+export const SUBSCRIPTION_MARKER = 'AGENT_SUBSCRIPTION';
 
 /** URL template the dashboard uses to open markdown files in a native app.
  *  `{path}` is replaced with the URL-encoded absolute path. Set via the
@@ -72,6 +82,10 @@ export const PLUGIN_NAME = 'agent-kevin';
 /** `kevin` for `agent-kevin`: the CLI's file name under `bin/`, the MCP server's key in the
  *  manifest, and the agent's handle in task frontmatter and threads. */
 export const AGENT_SLUG = PLUGIN_NAME.replace(/^agent-/, '');
+
+/** How Claude Code names this plugin's MCP tools in permission rules:
+ *  `${MCP_PREFIX}<tool>`. */
+export const MCP_PREFIX = `mcp__plugin_${PLUGIN_NAME}_${AGENT_SLUG}__`;
 
 /** Plugin version from `.claude-plugin/plugin.json`, read once at module load.
  *  Falls back to `0.0.0` if the manifest is missing or unparseable. */
@@ -97,9 +111,13 @@ export const FOLDERS = {
   get DATA() {
     return dataRoot();
   },
-  /** Each focus page's last queue pull: queue.json for the home page, queue.<slug>.json per project. */
-  get FOCUS_QUEUES() {
-    return resolve(dataRoot(), 'focus');
+  /** Each attention page's last queue pull: queue.json for the home page, queue.<slug>.json per project. */
+  get ATTENTION_QUEUES() {
+    return resolve(dataRoot(), 'attention');
+  },
+  /** What App Store review reads have learned about each app's storefronts: <appId>.json. */
+  get APPSTORE() {
+    return resolve(dataRoot(), 'appstore');
   },
   get CONFIG() {
     return resolve(dataRoot(), 'config');
@@ -140,6 +158,15 @@ export const FOLDERS = {
   },
   get REPORTS() {
     return fromEnv('AGENT_REPORTS', resolve(homeRoot(), 'reports'));
+  },
+  get ASSETS() {
+    return resolve(homeRoot(), 'assets');
+  },
+  get SCRIPTS() {
+    return resolve(homeRoot(), 'scripts');
+  },
+  get HOME_FLOWS() {
+    return resolve(homeRoot(), 'scripts', 'browser');
   }
 } as const;
 
@@ -153,12 +180,14 @@ export const BROWSER = {
     return resolve(FOLDERS.REPORTS, 'captures');
   },
   INTERACTIVE_ARGS: ['--window-size=1280,900', '--window-position=120,80'] as readonly string[],
+  PDF_FORMAT: 'A4',
+  RENDER_TIMEOUT_MS: 15_000,
   LOGIN_WAIT_MS: 300_000
 } as const;
 
 /** Extra git repos surfaced in the SessionStart context alongside the knowledge
- * directory. Configure via `AGENT_GIT_REPOS` (or the per-agent spelling, e.g.
- * `KEVIN_GIT_REPOS`; comma-separated paths, `~` expanded). The basename of
+ * directory. Configure via `AGENT_GIT_REPOS` (comma-separated paths, `~`
+ * expanded). The basename of
  * each path is used as its section label. */
 export const extraGitRepos = (): readonly string[] =>
   (env('AGENT_GIT_REPOS') ?? '')
@@ -212,6 +241,10 @@ export const FILES = {
   get REPORTS_INDEX() {
     return resolve(FOLDERS.REPORTS, 'index.md');
   },
+  /** Hand-kept list of reports pinned to the dashboard sidebar. */
+  get REPORTS_PINNED() {
+    return resolve(FOLDERS.REPORTS, 'pinned.md');
+  },
   get SOUL() {
     return resolve(homeRoot(), 'SOUL.md');
   },
@@ -229,14 +262,11 @@ export const FILES = {
   get CLAUDE() {
     return resolve(homeRoot(), '.claude', 'CLAUDE.md');
   },
-  /** Pre-0.4.0 manual location (root CLAUDE.md), still read until the home's
-   *  upgrade migrates it. After that, a root CLAUDE.md here is the operator's
-   *  own project file, never the agent's. */
+  /** A root CLAUDE.md is the operator's own project file, never the agent's; the dashboard lists it. */
   get CLAUDE_ROOT() {
     return resolve(homeRoot(), 'CLAUDE.md');
   },
-  /** Pre-0.4.0 alternate manual location — init wrote here when a root
-   *  CLAUDE.md already existed. Read with priority until migrated. */
+  /** The operator's own local Claude instructions, listed on the dashboard. */
   get CLAUDE_LOCAL() {
     return resolve(homeRoot(), 'CLAUDE.local.md');
   },
@@ -251,6 +281,10 @@ export const FILES = {
   },
   get FEEDBACK() {
     return resolve(FOLDERS.USER_RAW, 'feedback.md');
+  },
+  /** This agent's own Claude subscription, passed by the `agent` shell launcher as `--settings`. */
+  get CLAUDE_SUBSCRIPTION() {
+    return resolve(secretsRoot(), '.env.claude.json');
   },
   /** Session catalog keyed by sessionId — capture cursor + cross-day resume
    *  tracking. Authoritative for "how far have we captured session X"; itself
@@ -274,16 +308,6 @@ export const staticContextFiles = (): string[] => [
   FILES.MEMORY,
   resolve(FOLDERS.PROJECTS, 'TASKS.md')
 ];
-
-/**
- * Where the operating manual is right now. `AGENTS.md` once the home is on the
- * 0.4.0 layout; before that the legacy locations, local first (in the init
- * collision case the local file was the agent's and the root one the user's).
- * Falls back to the AGENTS path when nothing exists, so writers land on the
- * current layout.
- */
-export const operatingManualPath = (): string =>
-  [FILES.AGENTS, FILES.CLAUDE_LOCAL, FILES.CLAUDE_ROOT].find((path) => existsSync(path)) ?? FILES.AGENTS;
 
 export const KNOWLEDGE = {
   MEMORY_PRUNE_DAYS: 14,
@@ -311,6 +335,8 @@ export const CONTEXT = {
   SESSION_TAIL_BYTES: 1_500,
   /** Today's section of `reports/index.md`, injected so the agent sees what was already produced today. */
   REPORTS_BYTES: 1_000,
+  /** Pins from `reports/pinned.md` listed by name; the rest are counted. */
+  MAX_PINS: 10,
   /** Commits to surface in the recent-git-activity slice. */
   MAX_GIT_LOG_COMMITS: 15
 } as const;

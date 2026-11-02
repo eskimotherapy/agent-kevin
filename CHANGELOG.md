@@ -36,12 +36,539 @@ by hand.
 A code-only release writes a single line: `None — code-only, no bun install or HOME changes.`
 
 `/agent-kevin:upgrade` collects every Upgrade block from a HOME's recorded baseline
-(`<HOME>/.kevin/version.json`) up to the installed version, coalesces them, backs up
-touched files to `.kevin/updates/`, auto-applies the mandatory/additive/deps actions,
+(`<HOME>/.state/version.json`) up to the installed version, coalesces them, backs up
+touched files to `.state/updates/`, auto-applies the mandatory/additive/deps actions,
 and prompts per optional one. The new template files are the source of truth for
 *content*; these tags only say *which* files changed and *how aggressively* to apply.
 
 <!-- Add new releases below this line, newest first. -->
+
+## [0.9.1] - 2026-11-02
+
+### Added
+- **`/task <id>` shows a task as a card and closes or cancels it, replacing `/done`.** The card above the prompt carries status, priority, project, due date, the description's first paragraph, checklist progress, an Open link to the file and a Done button. `/task <id> done` closes the task and `cancel` (or `archive`) cancels it, for an open, active or blocked task. Autocomplete suggests ids, then the actions that task can take, and `ab-42` reads as `ab-042`. In the terminal, every known task id in a reply is drawn as a `file://` link to its file; only the drawing changes, never the stored reply. The card counts days late in the same timezone as `/today`.
+- **`kevin task query` rows carry `filePath`** beside the frontmatter, so a caller can link a task without a `task get` per id.
+- **Xcode pack: Xcode 27.2 and Apple's own skills.** The xcode rule routes to the agent skills Xcode exports per build (SwiftUI, App Intents, resizability, translation, device interaction, `xctrace`, accessibility and more), read as files rather than loaded as a second plugin. It also covers picking a preview's device with `preferredRenderDestination`, launching on the deployment-floor OS to catch strongly imported symbols, putting back the scheme changes `RunProject` saves, and a new "After an Xcode update" section. configure-skills allows and excludes `xcrun xctrace *`, gates `xcrun simctl runtime delete *` behind ask, and hands over the skills export command. The Apple app manual template gains a Skills section.
+
+### Changed
+- **Bun 1.4.4 is the new floor.** The host check carries bun beside Claude Code and Codex, read from the running runtime; init and upgrade refuse below it and the banner names `bun upgrade`. Bun 1.4 parses YAML 1.2, so an unquoted month (`from: 2026-07`) in the tax config now reads as the month; quoting stays the recommended form.
+- **The browser tools drop their bun workarounds.** With bun 1.4 running Playwright's pipe transport on Windows, the Windows CDP launch path, the playwright-core `ws` patch and the `ws` dependency are gone, `browser_record` no longer refuses on Windows, and the 0.5.3 migration's render check runs there too.
+- **Init's Windows notes** give winget installs for poppler, gh and jq, and say plainly that native Windows runs unsandboxed, so only the Read deny rule guards `.state/secrets/` (WSL2 runs the sandbox).
+- **Init installs the plugin's packages itself.** On a fresh marketplace install the plugin has no `node_modules`; init used to stop for a `bun install` in your terminal, a relaunch and a second run. It now installs through `run_upgrade` and carries on, so the relaunch init already ends with is the only restart. The terminal command stays as the fallback when the install fails or the plugin's server didn't connect.
+
+### Removed
+- **`/done`.** Use `/task <id> done` instead.
+
+### Fixed
+- **Upgrade installs the dependencies itself, then stamps the baseline.** A `deps` action ran `bun install` in the sandboxed shell, which can't write bun's cache, so the install was handed to you, and a session that ended there left the home reporting "upgrade ready" for good. `run_upgrade` now takes `install: true` with `pluginRoot` and runs `bun install` from the plugin's server, into the version folder the upgrade loaded from: after a marketplace update that is the new version's folder, not the one the running server started from. Any other folder is refused. When the install fails the upgrade stops without stamping and hands you the command, and a re-run finishes the job.
+- **A home on Windows reads and writes LF.** Git for Windows checks out CRLF by default, which made init's and upgrade's setup scripts throw, dropped every CHANGELOG item from upgrade's parse, and left several readers empty (dashboard rule paths and sections, project hues, lint's See Also backlinks, seed import's manual check). A `.gitattributes` pins LF for new checkouts, and home reads go through one `readText` that normalizes line endings. Files edited in place (task files, the reports index, TASKS.md's goals, wiki link rewrites, daily-memory pruning, seed files, `.codex/config.toml`) come back LF throughout instead of mixed. The mermaid validator checks a CRLF file instead of passing it with zero blocks.
+- **Init's first history snapshot comes after the packs are configured**, so it holds the permissions they add.
+- **Closing a closed task again keeps its closed date.**
+- **Report frontmatter quotes any string YAML would read back as another type**, so an id like `745` stays a string.
+
+### Upgrade
+- `deps: required` — `ws` and the playwright-core patch are removed and `playwright` moves from `1.60.0` to `~1.60.0`; run bun install in mcp-server (its postinstall downloads Chromium again).
+- `manual: none` — run `bun upgrade` first if `bun --version` is below 1.4.4; the upgrade refuses to start until it is.
+- `manual: none` — `/done` is gone: use `/task <id> done`. A schedule or script outside the home that runs `/done` needs the new command.
+- `manual: optional` — Xcode pack homes only: replace `.claude/rules/xcode.md` with the plugin's `templates/rules/xcode.md` (Apple's skills routing, 27.2 preview destinations, the floor-OS launch check, After an Xcode update), merging by hand if you edited it. Then re-run `/agent-kevin:configure-skills` → Xcode: it adds `Bash(xcrun xctrace *)` to allow and `Bash(xcrun simctl runtime delete *)` to ask, and prints the `xcrun xctrace *` sandbox exclusion and the `xcrun agent plugin path --plugin-format claude` export for you to run. Homes without the pack skip this.
+- `template/repo/AGENTS-apple-app.md: none` — a repo scaffold, never copied into a home.
+
+## [0.9.0] - 2026-10-30
+
+### Changed
+- **Breaking: an agent with its own Claude subscription now starts with `agent`.** Claude Code 2.1.312 ignores `CLAUDE_CODE_OAUTH_TOKEN` in a home's settings files, so an agent meant to bill its own account was quietly billing the default `/login`. The token now lives in `.state/secrets/.env.claude.json` with an `AGENT_SUBSCRIPTION` marker, and an `agent` shell function (`templates/shell/agent.sh` for zsh and bash, `agent.ps1` for PowerShell) starts Claude with `--settings <that file>` when the current folder has one, and as plain `claude` everywhere else. It never collides with cmux, which replaces any `claude` function at the first prompt, and inside cmux it still runs through cmux's wrapper, which merges the file with its own hook settings. Plain `claude` keeps the default login, which `claude remote-control` and `claude auto-mode critique` need, since the subscription token only makes model requests.
+- **Claude Code 2.1.314 is the new floor.** Init and upgrade refuse to run below it and the banner warns. 2.1.312 forced the subscription change; 2.1.314 runs Bash hooks on the Monitor tool's commands too, so the shell guard's scratch-file and home-tree checks cover them, and keeps the sandbox in a worktree resumed by `claude -p`. A Monitor command that `cd`s out of the home is refused like a Bash one, though its `cd` never carries over: the hook sees it as Bash, so keep the `cd` in a subshell.
+
+### Added
+- **The banner warns when a session misses its subscription.** A home with `.state/secrets/.env.claude.json` whose session started with plain `claude`, or from an IDE, gets a warning at the top of the session to exit and start it with `agent`. Codex sessions skip the check, since Codex never reads that file.
+- **`run_upgrade` passes the operator's choices to a migration.** An optional `options` object reaches the script as `AGENT_UPGRADE_OPTIONS`, so an upgrade step can ask first and then act.
+- **Init points at Billing per agent** for an agent that should bill a different account, and never handles the token itself.
+- **The github sweep tracks your own promises.** Each sweep lists the commitments you made in replies over the last 30 days, checks each one where it was made (open, done, superseded or wrong), and carries the previous sweep's list forward to check again.
+
+### Fixed
+- **A seed bundle carrying a symlink is refused by name again.** macOS 27.2's `unzip` refuses to write a symlink entry and failed the whole import as "is it a valid zip?". The import now reads the zip's listing first and refuses any symlink as "payload is not a regular file" before extracting.
+
+### Upgrade
+- `script: required` — run skills/upgrade/scripts/0.9.0.ts. When `.claude/settings.local.json` sets `CLAUDE_CODE_OAUTH_TOKEN`, it moves the token to `.state/secrets/.env.claude.json` (0600, with `AGENT_SUBSCRIPTION`) and deletes the key, keeping every other setting in place; a different token already in that file stops the move and is named in `manual`. A hand-made file gets the marker. A home without a token is left alone and hears nothing about it. When the home has a subscription, the report says whether the `agent` launcher is in your shell profile; the upgrade then asks to add it (`~/.zshrc`, `~/.bashrc` or the PowerShell profile, which live outside the home), to show the one-line command, or to skip. The report never holds the token.
+- `template/shell/agent.sh: none` — the zsh and bash `agent` launcher; the 0.9.0 script appends it to a shell profile only when the operator agrees, and never copies it into the home.
+- `template/shell/agent.ps1: none` — the PowerShell `agent` launcher, the same way.
+- `manual: optional` — only for an agent with its own subscription: start it with `agent` from its home from now on. After this session exits, run `source ~/.zshrc` (bash: `source ~/.bashrc`; PowerShell: `. $PROFILE.CurrentUserAllHosts`) or open a new terminal so the shell knows the command.
+- `manual: none` — run `claude update` first if `claude --version` is below 2.1.314; the upgrade refuses to start until it is.
+
+## [0.8.11] - 2026-10-29
+
+### Added
+- **The status line counts down to each rate-limit reset.** The Pro/Max windows read their usage with the time left until they reset (`16% ↻ 2h · 56% ↻ 3d`) when Claude Code reports `resets_at`, and keep the `5h`/`7d` label when it doesn't.
+- **Explainers gain reveal cards, rails and accordions.** Reveal cards put a short phrase up front and open the detail in a panel underneath, one at a time (Escape closes it, and with no script every panel shows). A rail lists peers beside one panel for long detail such as tables, steps or a folder tree, moved with the arrow keys. An accordion stacks rows that open in place, one at a time. The explainer check refuses a card or rail item without its panel and a panel without its opener.
+
+### Changed
+- **Four privacy opt-outs replace the traffic kill.** Init no longer writes `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, which also turned off artifacts (so `/design` and Claude Design never appeared), Remote Control and auto-updates. It writes `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`, `DISABLE_FEEDBACK_COMMAND` and `CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY` into `settings.json` instead, always, so the policy travels with the home and its seeds; a value the operator already set is kept. Init's closing summary gains a Privacy row and a reminder to turn off **Help improve Claude** in the Claude account on Free, Pro and Max. `DISABLE_TELEMETRY` still turns off feature flags, so the auto-mode note now names it: the explicit `permissions.defaultMode` in the printed user-settings block is still what keeps auto mode on.
+- **The dashboard explains the new keys.** Its settings view carries a tip for each opt-out, and the traffic kill's tip says upgrade removes it.
+
+### Upgrade
+- `settings: mandatory` — upgrade's baseline reconcile adds each of the four privacy opt-outs to `env` in `settings.json` as `"1"` when neither home file sets it, and deletes `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` from whichever home settings file still carries it. Applied automatically on every run; `/design`, artifacts and Remote Control come back from the next session.
+- `manual: optional` — upgrade never writes `~/.claude/settings.json`. If it sets `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` (upgrade says so when it does), delete that line yourself, or the kill still applies to every home on the machine. On a Free, Pro or Max account, turn off training: claude.ai → your name → Settings → Privacy → **Help improve Claude**.
+
+## [0.8.10] - 2026-10-28
+
+### Added
+- **Slack pack: read-only Slack through your own account.** Seven `slack_*` tools (`slack_whoami`, `slack_channels`, `slack_history`, `slack_batch_history`, `slack_thread`, `slack_search`, `slack_waiting`) read Slack with a user token from a one-time PKCE sign-in, `kevin slack auth`, run in the operator's own terminal because the callback binds a localhost port. User-token scopes only: no bot, no DM scope, no write scope, and a token carrying any of those is refused when it's minted. Each workspace creates its own Slack app; the configure-skills Slack walk checks for `AGENT_SLACK_CLIENT_ID` and, when it's missing, walks through creating one before planting the public Client ID. Tokens live in `.state/secrets/slack/`, show in the dashboard's secrets inventory, and are masked in logs.
+- **slack skill.** Composes pulses from a channel map the operator curates (`knowledge/concepts/slack-channels.md`: Team, External, Reference, Uncategorized), bootstraps the map on first run, files new joins into it ("sort new channels"), and saves pulses to `reports/slack/`, which the dashboard lists as its own report category.
+- **What's waiting in Slack, decided in code.** `slack_waiting` returns the threads where someone outside the workspace spoke last, the mentions the operator hasn't answered within an hour, and the channels the map doesn't list, never message text.
+
+### Changed
+- **The attention queue and sync read Slack through the pack.** With Slack connected, the attention refresh calls `slack_waiting` once and shows two groups, `Replies I owe` and `External threads waiting`, with unmapped channels as a note, since a channel the map leaves out is never scanned. Sync carries those into a `🔔 Slack` block that counts as flagged, and its closing interview offers "sort new channels". The attention skill now names the plugin's own `slack_*` tools as the Slack source rather than any Slack MCP server.
+- **Slack stays quiet where it isn't set up.** Every home now carries the `slack_*` tools, so `slack_whoami` returns `connected: false` when this agent was never signed in to Slack instead of an error. Attention, standup and sync skip Slack on that with no group and no note; a sign-in that fails (expired, revoked) still shows as a source that couldn't be read.
+
+### Fixed
+- **The GitHub login reads only the login.** `github_sweep` and attention's "mine" check took the whole `GitHub login` field in USER.md, so a note after the login made the sweep reject it and left tasks assigned to the login off the operator's list. Both now take the field's first word.
+
+### Upgrade
+- `settings: mandatory` — upgrade's baseline reconcile adds `Skill(agent-kevin:slack)` to `permissions.allow` when the home hasn't placed it in allow, ask or deny. Applied automatically.
+- `template/AGENTS.md: mandatory` — the reports routing row and the layout tree gain `reports/slack/` for slack pulses.
+- `manual: optional` — to read Slack, run `/agent-kevin:configure-skills` → Slack. It creates the workspace's Slack app if there isn't one, grants the `slack_*` tools, and hands over the one-time `kevin slack auth` sign-in to run in your own terminal.
+
+## [0.8.9] - 2026-10-28
+
+### Added
+- **GitHub sweep: everything on GitHub waiting on you, with a reply drafted for each.** "github sweep" in the engineer skill runs the new `github_sweep` tool, which decides what is owed from GitHub's own fields: unresolved threads where someone else spoke last, comments after your last word, mentions, review requests, re-reviews a push made due, your own PENDING reviews, and PRs that conflict with main. Read-only drafters write a code-checked reply per owed comment, and one page folds everything by issue with a Copy box and a Handled tick per item. Nothing is posted. The GitHub pack grants the tool.
+- **Briefings close with ranked first moves.** The morning and evening briefs end with three to five ranked actions across tasks, sessions waiting on a decision (from checkpoint all), PRs and replies owed, and goals, instead of one first-move line. Unset goals rank fourth instead of always leading.
+
+### Changed
+- **Sync saves the home before it starts.** With history on, the run opens with one commit, `Sync: save the home before the run`, under the same guards as the closing commits (a local-only brain on `main`, never a push). The closing commits then hold only the run's own changes, and the opening one is the point to go back to if a run damages the brain. The sync band gains a `snapshot` step, so it counts thirteen.
+- **Sync counts what GitHub is waiting on.** Step 6 calls `github_sweep` with the new `counts: true`, which returns numbers only, never a comment's text: replies owed (new since the last sweep, and from bots), re-reviews, pending reviews, and your PRs that conflict with main, as a GitHub line under Attention. When any are owed, the closing interview offers the sweep.
+- **Sync runs the session radar before the briefing**, so the brief's first moves see this run's waiting sessions. A standalone brief reads the newest radar report, skipping one more than a day old.
+- **Writing Style: "tldr" and "tl;dr" also restart step by step**, beside "I didn't read that" and "too long".
+
+### Fixed
+- **The GitHub pack's setup counts its tools right.** Step 1 said fifteen grants while listing sixteen; with `github_sweep` it now says seventeen, and the pack's intro says eighteen tools.
+
+### Upgrade
+- `settings: optional` — only in a home with the GitHub pack (`permissions.allow` already carries the `github_*` grants): add `mcp__plugin_agent-kevin_kevin__github_sweep` beside them. Homes without the pack get nothing.
+- `template/SOUL.md: optional` — the "I didn't read that" line also names "tldr" and "tl;dr".
+- `template/IDENTITY.md: optional` — the Operational Pattern "Briefings" line ends on "tomorrow's first moves" (plural).
+
+## [0.8.8] - 2026-10-28
+
+### Added
+- **A checkpoint is a checklist.** `/attention checkpoint` writes this session as done steps with their proof, what is in progress, the next step, decisions waiting on the operator with a recommended pick, traps, and what changed since the last checkpoint. `/attention checkpoint all` writes the same checklist for every recent session: the waiting decisions first, ranked, then a card per session, then an offer to jump to one. A session that already wrote a checkpoint has it reused, with the turns since counted. It replaces the where-am-i paragraphs and the triage interview.
+- **The dashboard's session radar reads checkpoints.** The Today feed shows each session's in-progress step, or its next step when nothing is in progress (older reports fall back to the whole card), and the Recent tab keeps one line per step.
+- **Explainers gain step-through walkthroughs and clickable UI mocks.** A walkthrough is a diagram with scenario tabs, play and step controls, a timeline and a detail panel, deep-linked by `#wt=scenario.step`. A mock is a fake screen with states, dialogs, selection, drag to reorder, remove with Undo, toasts and tabs. The explainer check refuses a step that names a missing part and a mock control that leads nowhere.
+
+### Changed
+- **The focus skill is now `attention`.** Claude Code ships a built-in `/focus`, so `/agent-kevin:focus` never reached the skill. The skill, its playbooks, the `focus_write` tool (now `attention_write`), project pages (`attention.html`), the dashboard view and the Codex default prompt all follow the new name. `where-am-i` and `triage` are gone: use `/attention checkpoint all`.
+- **SOUL: "I didn't read that" restarts step by step.** The agent restarts with the answer in three lines or fewer, then walks through the rest one short step per reply, waiting for "next", and keeps that size for the rest of the conversation.
+- **Retired MCP tools migrate like retired skills.** Upgrade's baseline check and seed import map a retired tool's grant to its successor in the same `allow`, `ask` or `deny` list, so a dead grant never comes back and a gate the operator placed carries over.
+
+### Fixed
+- **A worktree on a base branch is never torn down.** A worktree on `dev`, `develop`, `main` or `master` could read `deletable` and be removed (with its branch, under `deleteBranch`). `list_worktrees` now gives it a `base` verdict, `remove_worktree` refuses it, and the teardown offer leaves it out.
+- **A stalled Chromium launch retries instead of hanging the capture.** Under bun, Chromium's DevTools pipe sometimes breaks at startup and Playwright waited out its 180s timeout, past the host's 120s tool budget. Each launch now gets 20s and up to three attempts, for the screenshot, PDF, markdown and record tools and browser flows.
+
+### Upgrade
+- `script: required` — run skills/upgrade/scripts/0.8.8.ts. It moves each `projects/<slug>/focus.html` to `attention.html` (an existing `attention.html` wins and the old page goes, since the dashboard re-renders it), moves the queue cache from `.state/focus/` to `.state/attention/` (or drops it when the new one exists; it refills on the next pull), and rewrites any `focus_write` or retired `Skill(agent-kevin:focus)` rule in `.claude/settings.json` and `.claude/settings.local.json` to its successor in the same `allow`, `ask` or `deny` list. Both settings files are read first, so one that doesn't parse stops the run with nothing changed. Idempotent.
+- `template/AGENTS.md: mandatory` — the memory-routing row and the `reports/radar/` tree comment name the attention skill's standup and checkpoint all instead of focus's standup and where-am-i.
+- `template/SOUL.md: optional` — a Writing Style line: "I didn't read that" (or "too long") restarts with the answer in three lines, then one short step per reply.
+- `manual: none` — `/agent-kevin:focus` is now `/agent-kevin:attention`, and `/focus where-am-i` and `/focus triage` are `/attention checkpoint all`. Plain asks ("what should I work on", "which session needs me") route there on their own. A schedule or script outside the home that runs an old command needs the new one.
+
+## [0.8.7] - 2026-10-26
+
+### Added
+- **The agent can assign a helpdesk ticket.** `helpdesk_assign` hands a SupportCandy ticket to a teammate (an id from `helpdesk_lookups` teammates), then reads the ticket back and fails when the teammate isn't on it, so a write the site quietly ignores never reads as done. The connection's agent role needs **Assign Agents** for the ticket's assignment state. Pylon tickets can't be assigned yet. The Helpdesk pack grants it beside `helpdesk_note` at the recommended level.
+- **A queue routine can write its notes and assignments without asking.** When a profile's `## Workflow` says its private notes and assignments go ahead without asking, the routine writes those two unasked and its output lists every ticket with what was written. A sweep that notes each new ticket and hands it to a person no longer waits on a yes per ticket. Cards, tasks and comments still wait, and nothing replies, closes or changes a status. The setup interview asks this for each routine.
+- **Explainer and PR report diagrams match the page, and code is highlighted.** Mermaid takes its colours from the page in light and dark, and code blocks are highlighted (diff lines show added and removed). The explainer check flags a raw `<` in a code block, which a browser reads as a tag and drops the rest of the line.
+
+### Fixed
+- **Untrusted content can't close its wrapper early.** A wrapper tag spelled inside a ticket body, a review or a PR diff is defused, so the source can't end the untrusted block and speak outside it. An attachment read from its temp folder counts as untrusted too.
+
+### Changed
+- **SupportCandy setup keeps the API out of the page cache.** A caching plugin with REST caching on (LiteSpeed Cache ships it on, for a week) saves the answers to the agent's API reads and serves them to anyone requesting the same address, login or not, because the application password travels in a header rather than a cookie. Reads go stale, and the ticket list is readable without a login. The Helpdesk walk now has a step to turn REST caching off or exclude `/wp-json/supportcandy/`, then purge.
+
+### Upgrade
+- `settings: optional` — only in a home with the Helpdesk pack that grants `helpdesk_note`: add `mcp__plugin_agent-kevin_kevin__helpdesk_assign` to `permissions.allow` in `.claude/settings.json`.
+- `manual: optional` — on each SupportCandy site a connection reads: if it runs a caching plugin, turn off REST API caching (LiteSpeed Cache → Cache → Cache REST API) or exclude `/wp-json/supportcandy/` from the cache, then purge it. To check, request the ticket list without a login: a `200` answer means the cache is serving it; a `401` means it's protected.
+
+## [0.8.6] - 2026-10-22
+
+### Added
+- **Hand off a task to a GitHub issue.** `/project handoff <id>` (or "hand off <task>") moves a task's work to the team as an issue on the project's repo, named by `issues_repo` (and optional `issue_labels`) in the project README's frontmatter. It looks for a matching open issue first, drafts the issue with nothing from the home in it (no Thread, no home paths), and opens it only on a yes to that draft. The task stays open and records the issue's URL in a new `issue` field (`task_update`, `task update --issue=`), shown as `↗ owner/repo#N` in TASKS.md and in the dashboard's task details.
+- **Sync offers to close a handed-off task once its issue closes.** It lists each repo's open issues once, checks only the missing ones, and shows a closed one as a `↗ Handed off` line, with the close offered in the closing interview (done for completed, cancelled for not planned). Sync never closes a task itself, and a repo it can't read says so, never "still open".
+- **An accepted issue moves to `in progress` when work starts.** Before the first edit on work that starts from an `accepted` issue on a helpdesk queue's repo, the engineer skill offers to swap that label for `in progress`.
+- **`/helpdesk reviews [slug]` turns App Store bug reports into one card each.** It reads the reviews since the last complete read at every rating (a 5★ review can report a bug), clusters them by break, and gathers each bug's open and closed cards, tickets (`helpdesk_tickets` search), older reviews and planned tasks. Then it offers a card that carries them all, or a comment on the card already open. The pulse sends its review patterns through the same steps.
+- **Sync counts App Store reviews.** Each queue profile with an App Store app gets a `Reviews, last 24h` line with every star bucket under its ticket counts. New reviews since the last read offer `/helpdesk reviews <slug>`. Both reads pass `limit: 0`, which `appstore_reviews` now accepts: counts and coverage only, no review text.
+- **A finished fix gets the release it ships in.** Once a fix that started from an `accepted` issue is proven, the engineer skill offers to set the issue's milestone to that version and drop `in progress`, and writes `Fixes #<n>` in the commit message or PR description, so GitHub closes the issue as completed when it lands. A closed issue with an unreleased milestone is fixed but not shipped; the helpdesk pulse drafts the "it's fixed" replies once that version is live. Nothing in the plugin closes an issue itself. These steps and the `in progress` one apply only to issues on a repo a helpdesk queue's `## Raising` names; issues on any other repo are left to whoever runs them.
+- **The agent can open a pull request, and it always asks first.** `github_pr_create` opens a PR from a pushed branch (`head`, optional `base` and `draft`) on the repo owner's token, which needs Pull requests Read and write. No pack grants it: init's baseline `permissions.ask` lists it, so every call stops for the operator in every mode, auto included.
+- **The agent can fix its own GitHub comment.** `github_comment_update` replaces the text of a comment on an issue or a pull request's conversation, by the id after `#issuecomment-` in its URL. It edits only a comment the token's own account wrote: a repo owner's token could edit anyone's, so the tool checks the author first and refuses someone else's. Inline review comments aren't covered.
+
+### Fixed
+- **`task_close` closes a blocked task.** A blocked task went straight to `done`, which the status rules refuse, so closing it failed with "Invalid status transition". It now steps through `active` the way an open task does.
+- **`github_pr_update` works on a classic `repo` token.** It ran `gh pr edit`, which first asks GitHub for org and team fields (`login`, `name`, `slug`) that a classic token can't read without `read:org`, so every edit failed on a scope the edit itself doesn't need. It now patches the title and body through GitHub's REST endpoint, which needs only `repo` (or Pull requests write on a fine-grained token).
+- **A reviews read is incomplete when Apple's feed drops a storefront that has reviews.** The feed sometimes returns an empty first page for a storefront it served minutes earlier. `appstore_reviews` used to call such a read `complete` whenever any other storefront answered, so a pulse or reviews run could record its `reviews_through` past reviews it never saw. A storefront with reviews seen before that comes back blank now leaves the read incomplete and is named in the warnings.
+- **A blank reviews page is asked again past Apple's cache.** The feed answers most requests with an empty page and its CDN keeps each URL's answer for minutes, so asking the same URL again changed nothing. A blank page is now asked again with a random `nonce` that reaches Apple's server: once for any storefront, and three times, four seconds apart, where reviews were seen before. The `?cc=` second address is gone.
+
+### Changed
+- **Ask-only tools refuse to run without their ask rule, and Codex asks for them too.** `curl_run`, `seed_import` and `github_pr_create` are marked ask-only: the server refuses a call while the home's `permissions.ask` lacks the tool, because `/plugin update` loads new tools before `/agent-kevin:upgrade` adds their rule and auto mode would approve them unseen in between. A home that removed `curl_run` or `seed_import` from `permissions.ask` now gets an error naming the rule to restore. In a Codex home, every MCP tool `permissions.ask` names, the agent's own and a mirrored server's such as Xcode's `InvokeDebuggerCommand`, gets `approval_mode = "prompt"` in `.codex/config.toml`, so Codex asks before each call as Claude Code does. A per-tool approval you set in Codex ("Always allow") stays for every other tool, where before it stopped the next regeneration with an error.
+- **The Xcode pack grants `DocumentationSearch` by name.** `/agent-kevin:configure-skills` adds `mcp__xcode__DocumentationSearch` to `permissions.allow` beside `mcp__xcode__*`, so Apple's documentation lookup keeps its grant if the glob is narrowed, and deconfigure revokes both.
+- **A bare `/engineer simplify` reviews this session's changes and fixes them.** With no target it takes the uncommitted diff plus this session's commits, re-reads the final files, runs the build, the full test suite and a caller check, and fixes the clear findings before reporting, holding judgment calls for the operator. Code the session didn't write still gets findings first and waits for a pick.
+- **The GitHub pack's token steps name the classic-token fallback.** An org that holds fine-grained tokens for approval gets a classic token under that owner's key instead (`repo`, `read:org`, `read:user`, `user:email`, with an expiry date), which reaches every repo the account can.
+
+### Upgrade
+- `settings: mandatory` — add `mcp__plugin_agent-kevin_kevin__github_pr_create` to `permissions.ask` in `.claude/settings.json`, in every home (the tool is gated even where the GitHub pack is off).
+- `settings: optional` — only in a home with the Xcode pack: add `mcp__xcode__DocumentationSearch` to `permissions.allow` in `.claude/settings.json`.
+- `settings: optional` — only in a home with the GitHub pack: add `mcp__plugin_agent-kevin_kevin__github_comment_update` to `permissions.allow` in `.claude/settings.json`.
+
+## [0.8.5] - 2026-10-22
+
+### Changed
+- **Helpdesk raises a ticket as a bug, a feature or a task.** `/agent-kevin:helpdesk raise <id>` (or "raise 318") proposes the kind with a one-line reason, then files it wherever the queue profile sends that kind: a task of the matching type (`bug`, `idea`, `task`) or a GitHub card, after the same duplicate check and with the ticket in the title, so the pulse still drafts the reply when it closes. `/agent-kevin:helpdesk bug <id>` stays as the shortcut for a bug. A profile's `## Filing bugs` section is now `## Raising`, with a destination per kind; a kind it doesn't name goes where bugs go, and one it sends nowhere is never raised. The pulse lists the tickets to raise with their kind.
+- **`database_query` checks a secret column with aggregates only.** The tool's description now says a key, token or password column is checked with `count`, a null-count filter or `min(length(…))`, never selected, grouped by or cut with `substring`, so its values never reach the transcript.
+
+### Fixed
+- **SupportCandy status reads reach old tickets.** A ticket list filtered by status read only the 1,000 most recently updated tickets across every status, so older open tickets never reached the pulse, a profile's routines or the queue counts. The list now reads 500 tickets a page, so the same 20 requests reach 10,000.
+
+### Upgrade
+- `template/AGENTS.md: mandatory` — Platform's scratch-files paragraph is shorter, says nothing may follow the X's in a `mktemp` template (macOS keeps a suffix literal), and keeps the printed path in a variable inside the same command that uses it. Workflow's verify-before-claim line says a claim about this machine's state is checked in the same turn as the claim.
+- `manual: optional` — Xcode pack homes only: `.claude/rules/xcode.md` gains the Ground rules bullet "Set the run destination after every scheme switch" after "Compiles is not verified". Add it by hand; homes without the pack skip this.
+- `manual: optional` — in a home with a queue profile (`projects/<slug>/helpdesk.md`), rename its `## Filing bugs` section to `## Raising`, and say there where feature requests and tasks go when they shouldn't follow bugs. The skill no longer reads the old heading.
+
+## [0.8.4] - 2026-10-21
+
+### Added
+- **helpdesk skill.** Works a project's support queue through the Helpdesk pack: a pulse (open tickets ranked, patterns, bug candidates, saved to `reports/helpdesk/`), a ticket deep-dive, an account view, a drafted reply left as a private note once approved, and bug filing into a task or a GitHub card (repro, log excerpt, screenshots, never the customer's contact details) after a duplicate check. The pulse closes the loop: it drafts questions from cards waiting on the user and offers replies for cards fixed or declined since the last pulse. Every write (a note, a card, a comment, an answer added to a task) is shown and waits for a yes, and the skill pre-grants no write tool, so the home's permissions decide what it may write.
+- **Queue profiles.** A project's `projects/<slug>/helpdesk.md` is its queue's own workflow, written by `/agent-kevin:helpdesk setup <slug>` (or "set up helpdesk for <project>") in six rounds (queue, pulse, bugs, replies, context, routines): its connection, which statuses count as open, reply rules and context, a pulse and bug lifecycle that extend or replace the plugin's defaults, and routines of its own run as `/agent-kevin:helpdesk <routine> <slug>`. Setup checks access first and runs the configure-skills walk when there's no connection it can read. Sync nudges each routine in the profile's `schedule` (`pulse:daily`, `digest:weekly`) when its newest report falls before the current day, week or month; it never runs one. Seed bundles carry a project's profile.
+- **Named helpdesk connections.** One SupportCandy site or Pylon workspace per connection. The configure-skills walk asks which project each one is for: a project's connection is named after it and carries that name as a key suffix (`SUPPORTCANDY_URL_<NAME>`, `PYLON_API_TOKEN_<NAME>`), and **No project** is the default on the plain keys. A named connection reads only its own keys and never falls back to the default. `helpdesk_connections` lists what is configured without a credential, every helpdesk tool takes `connection`, and suffixed secrets are masked in logs like the plain ones.
+- **More helpdesk reads.** `helpdesk_accounts` lists Pylon accounts; `helpdesk_lookups` lists SupportCandy statuses and categories and Pylon tags, teammates and macros. `helpdesk_tickets` takes `since: 'any'` and, on Pylon, tag, assignee and account filters (a helpdesk that can't apply a filter refuses it), up to 1000 tickets, and says `more` when it stopped at the limit, so the pulse shows the queue as `<N>+ open`. `helpdesk_ticket` adds a Pylon issue's opening body, linked engineering issues and CSAT.
+- **Queue counts.** `helpdesk_stats` counts a queue's tickets updated in a window (default 24 hours) by status, tag, unassigned and newly opened: numbers only, never ticket text. `/agent-kevin:helpdesk stats` shows them, and sync's Support block counts every queue: each project's profile, then each connection no profile reads, the no-project default included (Pylon by its open statuses, SupportCandy across every status).
+- **App Store pack.** `appstore_reviews` reads any app's App Store reviews by link or id from Apple's public feed (no key, read-only, never replies), learns which country storefronts an app's reviews come from (`.state/appstore/<id>.json`), and reports what it read: a blank feed gives no count, never zero. A queue profile can name its app, and the pulse then reads the reviews since the last complete read and files review bugs without a reply.
+- **Stacked PR reviews.** The engineer skill reviews a stack from its edge PR in one report: each finding names its layer, is read at that layer's head and anchored in its diff, and the page badges and filters findings and threads by PR. The summary comment becomes a stack overview (blockers, earlier threads, before/after diagrams, target layout, code skeleton). `--layer` keeps the single-layer review.
+- **Paste boxes show the rendered comment.** Every paste box on a PR report opens on its markdown as GitHub renders it (Mermaid drawn), with a Raw toggle; Copy still copies the exact text.
+
+### Changed
+- **Helpdesk tickets carry their people.** The requester, assignee and each message's author come back with name and email where the helpdesk gives them, so the agent can find the account and answer by name; nothing written to GitHub carries a customer's name, email or account.
+- Multi-step review comments are numbered one-fact steps with `file:line`, an outcome and the fix; the PR report warns on a paste paragraph over 60 words and on a thread given two pastes.
+
+### Fixed
+- **A SupportCandy customer's own message came back tagged as an agent's**, and an assignee had no name: the ticket and thread endpoints send ids as numbers or strings, and they were compared as sent. Ids now match either way.
+
+### Upgrade
+- `settings: mandatory` — upgrade's baseline reconcile adds `Skill(agent-kevin:helpdesk)` to `permissions.allow` when the home hasn't placed it in allow, ask or deny. Applied automatically.
+- `template/AGENTS.md: mandatory` — the reports routing row and the layout tree gain `reports/helpdesk/` and a project's optional `helpdesk.md` queue profile.
+- `settings: optional` — only in a home with the Helpdesk pack: add `mcp__plugin_agent-kevin_kevin__helpdesk_connections`, `mcp__plugin_agent-kevin_kevin__helpdesk_accounts`, `mcp__plugin_agent-kevin_kevin__helpdesk_lookups` and `mcp__plugin_agent-kevin_kevin__helpdesk_stats` to `permissions.allow`. Skip and each asks on first use.
+- `manual: optional` — to read App Store reviews, run `/agent-kevin:configure-skills` → App Store. To work a project's support queue, run `/agent-kevin:helpdesk setup <slug>` or say "set up helpdesk for <project>".
+
+## [0.8.3] - 2026-10-21
+
+### Added
+- **A token per GitHub owner.** A fine-grained token reaches one owner's repos only, so the GitHub tools now pick `GITHUB_TOKEN_<OWNER>` (the owner's login uppercased, hyphens as underscores) for the repo each call names, then the catch-all `GITHUB_TOKEN`, then the operator's `gh auth login`. A `gh` or `git` child sees only the token picked for that call, every `GITHUB_TOKEN*` value is masked in the log, and `github_fast_forward` reports `NOT_CONFIGURED` per repo when its owner has no token.
+- **GitHub writes, decided by the token.** `github_issue_create`, `github_issue_comment` (both attach screenshots and videos with `gh` 2.99+), `github_issue_update` (title, description, labels, milestone) and `github_pr_update` (a PR's title or description) run on the same per-owner token as the reads, so the token's permissions decide what they may do: Issues or Pull requests Read and write. Attaching needs the Write role on the repo, not Contents write on the token. Nothing merges, closes, re-runs a workflow or edits someone else's comment.
+- **Your own PR's description, applied after you approve it.** The engineer skill's PR playbooks still post nothing, with one exception: the walkthrough's Describe gap and the replies hand-back offer to apply a new title or description to the operator's own PR with `github_pr_update`, after showing the current and proposed text. A teammate's PR is never edited.
+- **Helpdesk pack.** `helpdesk_tickets`, `helpdesk_ticket`, `helpdesk_attachment` and `helpdesk_note` read support tickets and leave private draft notes in SupportCandy or Pylon through one ticket shape that never carries a requester's name or email. The note is the only write, so a person sends every reply. `helpdesk_attachment` saves a ticket's log or screenshot to a temp folder outside the home, ready for a GitHub issue.
+- **guide skill.** Writes a guide someone else can follow as one self-contained HTML page (a setup walkthrough, onboarding, or a shared workflow and who does what) from a house template with a sidebar, tickable steps, copyable commands, zoomable screenshots and a swimlane.
+- **Task tools set more fields.** `task_create` takes `parent` and `checklist`, and `task_update` takes `parent`, `depends_on` and `description` (replacing only the Description section) and answers with the fields it wrote, so a field a stale server dropped shows in the reply.
+- **Copy a diagram's Mermaid source** from the expanded diagram view, and a **back-to-top button** on long themed pages (PR reviews, explainers, the roadmap).
+
+### Changed
+- **The GitHub pack is one walk.** It grants all fifteen tools, lists the owners behind the configured checkouts with the key name for each, and denies `gh` in the agent's own shell (`Bash(gh)`, `Bash(gh *)`), so GitHub is reached only through the tools, under the token picked for each repo.
+- **Codex gets the home's shell denies.** `.codex/rules/kevin.rules` turns each `Bash(…)` entry in `permissions.deny` into a `forbidden` rule beside the prompt rules from `permissions.ask`; Codex applies the strictest match, so `gh pr create` is forbidden too.
+- **GitHub errors say what to fix.** A rejected token (expired, revoked or mistyped), a missing permission, a repo the token can't see, and an owner with no key each get a message naming the key and the fix.
+- The engineer PR report's before/after card reads "Before and after: what changes when this merges" and names the PR's own base branch instead of always saying `main`, and the proposed description's copy box is labelled "Markdown for the PR body".
+
+### Fixed
+- `helpdesk_tickets` with a status filter on SupportCandy filters while paging, so a filtered list no longer comes back short while matching tickets remain in the window.
+- **Seed bundles carry a pack's denies.** A home set up from a seed now gets the GitHub pack's `gh` block along with its tools; before, only `allow` and `ask` entries travelled, so the block waited for the GitHub walk to run again.
+
+### Upgrade
+- `settings: mandatory` — upgrade's baseline reconcile adds `Skill(agent-kevin:guide)` to `permissions.allow` when the home hasn't placed it in allow, ask or deny. Applied automatically.
+- `settings: optional` — only in a home with the GitHub pack: add `mcp__plugin_agent-kevin_kevin__github_issue_create`, `mcp__plugin_agent-kevin_kevin__github_issue_comment`, `mcp__plugin_agent-kevin_kevin__github_issue_update` and `mcp__plugin_agent-kevin_kevin__github_pr_update` to `permissions.allow`, and `Bash(gh)` and `Bash(gh *)` to `permissions.deny`, so GitHub goes through the tools. A home wired for Codex picks the deny up as a `forbidden` rule when the upgrade regenerates its rules. Skip if you want the GitHub pack read-only.
+- `manual: optional` — repos under more than one GitHub owner: add one `GITHUB_TOKEN_<OWNER>=` line per owner to `.state/secrets/.env` in your editor (`my-org` → `GITHUB_TOKEN_MY_ORG`), then restart. An existing `GITHUB_TOKEN` keeps working as the catch-all. For writes, give that owner's token Issues and/or Pull requests: Read and write.
+- `manual: optional` — to read support tickets, run `/agent-kevin:configure-skills` → Helpdesk (SupportCandy or Pylon).
+
+## [0.8.2] - 2026-10-19
+
+### Fixed
+- **Sync commits the `assets/` and `scripts/` home folders.** The brain commit only knew the folders that existed before 0.8.1, so the upgrade that moved the avatar out of `.claude/assets/` left history with the old file deleted and `assets/` untracked. Both folders now commit beside `.claude/`, so a move out of it lands as one rename, and a flow's `.env` under `scripts/` still never enters history. A home that already synced on 0.8.1 gets `assets/` committed on its next sync.
+
+### Upgrade
+None — code-only, no bun install or HOME changes.
+
+## [0.8.1] - 2026-10-19
+
+### Added
+- **Pin reports and docs to a project.** A project's README can hold a `## Pinned` section, in the
+  same line format as `reports/pinned.md`. The project card shows a pin count and a Pinned group,
+  the project's focus page gets a Pinned lane, and the reports page lists project pins after the
+  global ones, each with its project chip. The brain audit checks these pins for broken and stale
+  links, and a seed export ships a README without its Pinned section. Project pins stay out of the
+  session context.
+- **A renamed agent knows its former names.** IDENTITY.md's `- **Formerly:**` field lists the old
+  names, and the session, feedback and inbox compile prompts read them, so dated records under an old
+  name are recognised as the agent's own. Seed bundles drop the field.
+- **Expand and zoom any diagram on a generated page.** Review and explainer pages give every drawn
+  diagram a corner button that opens it full-window, with zoom and drag to pan.
+
+### Changed
+- **`.claude/` keeps only what Claude Code reads.** The agent's avatar moves to `assets/`, and the
+  home's browser flows move to `scripts/browser/<flow>/` (a flow's `.env` moves with it), under a new
+  `scripts/` folder for your own recurring scripts. The `browser_flows` tool reads only the new
+  folder, init creates both, and seed bundles carry `assets/` and `scripts/` (never a `.env`), so a
+  bundle made before this version no longer imports. The upgrade moves your files (see Upgrade).
+- **The rename-agent skill is a script with a dry run.** It shows every line it would change before
+  `--apply` writes anything, and `--keep <path>:<line>` protects a line. It records the old name in
+  `Formerly`, and `--from` repairs a half-done rename. It leaves the home folder, dated records,
+  archives, generated files and non-markdown alone, along with paths like
+  `Documents-Agents-<Name>.git`. It no longer needs `rg` or `perl`. Rename-agent and seed export now
+  share one rename rule.
+- **The engineer PR review page was reworked.** The page checks the PR description's claims, shows
+  call and file trees, and lays out findings as scenarios with proof. Comments from people and bots
+  share one conversation. Large features get an architecture section. A re-review is a delta by
+  default (`--fresh` for a full pass).
+- **IDENTITY.md says the agent runs in whichever agent CLI launched it**, not Claude Code, so a
+  Codex session isn't told it's a Claude Code plugin.
+
+### Fixed
+- **Rename-agent never writes through a symlinked file or folder.** It also writes exactly what the
+  dry run showed, IDENTITY.md included.
+- **Capture skips the API-request records** that Claude Code 2.1.300 logs in transcripts, so they no
+  longer show up as extra turns in `raw/sessions`.
+- **find-session leaves logged API requests out of the hit count**, so a term from the injected
+  context no longer matches every new session.
+- **`/queue` ignores subagent and teammate turns** (Claude Code 2.1.299+). Before, a background
+  subagent could leave a queued prompt stuck at "1 queued".
+- **`setup_worktree` copies only local files the new checkout doesn't track**, so a tracked
+  `.env.example` no longer overwrites the branch's copy.
+
+### Upgrade
+- `script: required` — run skills/upgrade/scripts/0.8.1.ts. It moves `.claude/assets/*` to `assets/` and `.claude/browser-flows/<flow>` to `scripts/browser/<flow>` (the flow's `.env` with it), then repoints the `IDENTITY.md` links of the files that moved. An identical copy already at the destination drops the old one; a differing one stays in both places and is reported, and its link is left as it was. OS litter files (`.DS_Store`) neither block a dedupe nor keep an old folder alive. Idempotent.
+- `template/AGENTS.md: mandatory` — the folder tree: `.claude/` holds only what Claude Code reads, and `assets/` and `scripts/browser/<flow>/` sit at the home root.
+- `template/IDENTITY.md: optional` — the Short Bio says the agent runs inside whichever agent CLI launched it (Claude Code, Codex, or another).
+- `manual: none` — the upgrade never reconciles IDENTITY.md's `## Who` block. In that block, change `- **Kind:** AI assistant (Claude Code plugin)` to `- **Kind:** AI assistant (agent CLI plugin)`.
+- `manual: none` — only if one of your own flows or scripts names `.claude/browser-flows/` or `.claude/assets/` by path: point it at `scripts/browser/` or `assets/`. Flows that import `lib/flow` need no change.
+- `manual: none` — only if you hold a seed bundle exported before 0.8.1: it no longer imports, so re-export it from the source home once that home is upgraded.
+
+## [0.8.0] - 2026-10-15
+
+### Added
+- **A seed bundle can carry browser flows.** `.claude/browser-flows/` is a seed root like custom
+  skills. No seed root carries a `.env*` file any more (any case, `.envrc` included; `.env.example`
+  still travels): one named outright is refused, and one inside a folder is skipped and listed in
+  the export result. A flow may not take a built-in flow's name, and the import shows each flow's
+  `index.ts` in full, since flows run outside the sandbox.
+- **A seed bundle records who it is for.** The export asks whether the bundle is for your own second
+  agent or a teammate and writes `audience` to the manifest; an import without one reads as
+  `teammate`. For yourself, the review gate leaves your personal rules in, and the import treats them
+  as yours once you confirm you sent it; it never rewrites imported identity files without asking.
+
+### Changed
+- **Env keys use the shared `AGENT_*` names only.** A `KEVIN_*` key no longer overrides its `AGENT_*`
+  twin, and the plugin no longer reads it at all. Several homes can run one plugin, so the agent's
+  own spelling could never mean "this agent only", and one set machine-wide pointed every home at the
+  same brain. Skills, help text, error hints and the manual template name `AGENT_*` throughout,
+  `kevin --home` sets `AGENT_HOME` only, and a browser flow's process gets `AGENT_HOME` only, so a
+  flow you wrote that reads `KEVIN_HOME` needs the new name. The upgrade renames what your home
+  holds (see Upgrade).
+- **Codex wiring writes `AGENT_HOME` only**, reads the home's `AGENT_*` settings only, and removes the
+  `KEVIN_*` entries an earlier version wrote.
+- **Codex runs the MCP servers Claude Code runs**, not only the pack servers (which, like `xcode`,
+  always mirror): every stdio server in `.mcp.json` that `enabledMcpjsonServers` (or
+  `enableAllProjectMcpServers`) turns on, minus `disabledMcpjsonServers`. Codex setup owns the table
+  of every stdio server named in `.mcp.json`, so one you later disable leaves Codex too, with a note;
+  one using `${VAR}` (which Codex would not fill in) stays out, also with a note.
+- **The banner shows the agent's own name and emoji** from `IDENTITY.md` instead of `KEVIN 🍌`, in
+  the dashboard and init's opening and closing lines.
+- **Briefings add the Hijri date only when you keep that calendar.** A faith mention alone (a team
+  that is Muslim, say) no longer turns it on, and a learned rule against it wins.
+- **A seed bundle exported under a new name is renamed.** `IDENTITY.md` and `SOUL.md` carry the new
+  name instead of the source agent's, and an `extras` override of a selected file now ships in its
+  place instead of beside it.
+- **Carried MCP entries no longer hold the source home's path.** A seed bundle's MCP entries hold a
+  `<HOME_DIR>` placeholder that the import fills with the recipient's home.
+- **A project-slice seed export pre-ticks the packs** the project's README and tasks show it uses.
+- **A blocked task can go back to open** once it's unblocked, and the scan clears a leftover
+  `blocked_by` on an open task.
+
+### Removed
+- **Support for homes that never ran the 0.7.0 upgrade.** The plugin reads only `.state/`; the
+  agent-named `.kevin/` folder and its fallbacks are gone, including Codex's `.kevin/secrets` deny
+  and the SessionStart "two data folders" warning, along with the migrations up to 0.7.0 (every
+  home is past them; 0.5.3 stays for the roadmap skill), the settings split only 0.6.1 used, and
+  the pre-0.4.0 root-manual handling with its "loads twice" banner line. The upgrade also removes
+  the guards the old folder left in a home: its secrets deny rules in both settings files and its
+  `.gitignore` lines (with the old template's comment above them), so Codex drops its last `.kevin`
+  deny too. Init, SessionStart and the upgrade point a home still on `.kevin/` at v0.7.3's
+  upgrade.
+
+### Fixed
+- **A seed import's confirm is never answered for you.** It is asked on its own with all three
+  choices; if the question can't be shown, the import asks in plain text and waits.
+- **The finished sync band wraps at whole pieces** in a narrow pane instead of breaking words.
+- **Home recovery advice names the file that matters.** A home is the one whose `.state/version.json`
+  records this agent's plugin; SessionStart, tool errors, the CLI and upgrade said either marker file
+  would do, so restoring only `knowledge.json` looked like a fix and wasn't. An empty `plugin` record
+  counts as missing, so the identity check (`home-baseline.ts`) restamps it instead of reporting
+  another plugin.
+- **Codex setup keeps credentials out of `.codex/config.toml`.** The shell env it copies from the home's
+  settings already skipped keys named like a key, token, secret or password; it now also skips
+  `AGENT_DB_*` connection strings and credential-, private- or DSN-shaped names, since that file is
+  committed with the brain.
+- **The upgrade refreshes its template snapshot without `rm -rf`.** It deleted and recopied
+  `.state/template-base`, which auto mode refuses in a home that keeps `rm -rf` on its ask list (init's
+  default), so the last step of every upgrade needed improvising. It now mirrors the templates in
+  place with `rsync --delete` (a plain copy where there is no `rsync`).
+- **`google_auth` says where its tokens live:** the home's secrets store (`.state/secrets/google/`).
+
+### Upgrade
+- `script: required` — run skills/upgrade/scripts/0.8.0.ts. It renames `KEVIN_*` keys and `$KEVIN_*` references to their `AGENT_*` names in both `.claude/settings.json` and `.claude/settings.local.json` (env keys, and references in any string), `.state/secrets/.env` (key names, line by line, values, order and mode kept) and `.mcp.json` (references and server env keys; the configure-skills home fallback collapses to one `AGENT_HOME` read). Where both spellings are set in the same store, the `KEVIN_*` value wins, since it was the one in effect, and a shadowed secrets line is dropped (the backup keeps it); an `export KEVIN_X=` line, which the plugin's loader never read, is renamed for the server wrappers that source the file but displaces nothing. A `KEVIN_*` setting whose `AGENT_*` twin sits in the secrets file gives way to the secrets value, as every secret does. A file that doesn't parse is named in the error, never quoted. Every file is read before any is written, so one that doesn't parse stops the run with nothing changed. It also removes the pre-0.7.0 `.kevin/` guards: the exact secrets deny rules init and the 0.7.0 move wrote (in either settings file's `permissions` and `sandbox`) and the `.kevin` lines in `.gitignore`, with the old template's comment directly above them; your own rules that mention `.kevin` stay, and a home that still has a `.kevin/` folder keeps all of them. Config backups go under `.state/updates/`, the secrets backup stays in `.state/secrets/`. The report names keys and pruned rules, never values.
+- `template/AGENTS.md: mandatory` — the manual names `AGENT_GIT_REPOS` and `$AGENT_CODE_PATH` instead of their `KEVIN_*` spellings, which nothing reads any more.
+- `manual: none` — only if `KEVIN_*` keys are set outside the home (`~/.claude/settings.json`, which the upgrade checks and lists, or a shell profile): nothing reads them any more. Delete each, and put a per-home value (code path, repo list, DB connection) into each home's `.claude/settings.local.json` as `AGENT_*`. Only a value every home should share (timezone, log level) is renamed in place. A `KEVIN_HOME` pin (sessions started outside the home) becomes `AGENT_HOME` there only on a machine with a single agent home; otherwise delete it.
+- `manual: none` — restart Claude Code (and Codex) after the upgrade: a running session keeps the old names until it relaunches.
+- `manual: none` — only for a home whose data is still in `.kevin/` (it never ran the 0.7.0 upgrade): this version no longer reads or moves that folder. Install v0.7.3 (a local checkout at tag `v0.7.3`), run `/agent-kevin:upgrade` there, then update to this version.
+
+## [0.7.3] - 2026-10-14
+
+### Added
+- **`/reports`** (Claude Code mod) shows the reports this conversation produced in a row above the
+  prompt until you press Dismiss: every report a skill saved (a subagent's included), and any file
+  the conversation wrote or edited that is a deliverable, meaning anything under `reports/`, a page
+  or document inside a project folder (not its README or tasks), and the home's `roadmap.html`. A
+  report with an HTML page shows the page. The row lists them newest first, scrolls once it outgrows
+  the space above the prompt, and follows new ones while open, and Claude gets the full list. `/reports attach <path> …` adds files by hand, several at
+  once, with a path that has spaces in quotes. A resumed conversation keeps its list, and the
+  dashboard's Mods tab and cheatsheet list the command.
+- **`/session`** (Claude Code mod) shows this conversation's session id in a row above the prompt,
+  with a Copy button and a Dismiss button. Nothing reaches the clipboard until you press Copy, and a
+  `/clear` takes the row down because the next conversation has another id.
+
+### Changed
+- **`/today` shows its agenda in a row above the prompt** with a Dismiss button, the same way
+  sync and `/queue` draw. It used to print only its one-line summary in the terminal.
+
+### Removed
+- **The manual no longer asks for bare markdown paths in chat.** The rule worked around a terminal
+  that previewed a Cmd-clicked markdown path only without a `:line` or a hyperlink. cmux 0.65.1 opens
+  `notes.md:12` in its Markdown viewer, so markdown files take the usual `file_path:line_number` form.
+
+### Upgrade
+- `template/AGENTS.md: mandatory` — the Platform section drops the "Paths in chat are bare when the terminal opens them" paragraph.
+
+## [0.7.2] - 2026-10-12
+
+### Added
+- **`/queue <prompt>`** (Claude Code mod) holds a prompt until the current task ends, then sends
+  it as its own turn, one per turn and in order, never mid-task. A count above the prompt shows
+  what is waiting, and `/queue clear` drops the rest. A turn you stop with Esc, or one that fails,
+  pauses the queue until a turn ends normally. The dashboard's Mods tab and the cheatsheet
+  list it.
+- **PR reviews and replies end in one page** with a Copy button on every finding, question, nit,
+  bot reply, thread reply and commit message, plus a file map showing each file's comments. A
+  short markdown card sits beside it for the index, dashboard and other skills. A validator
+  (`skills/engineer/scripts/pr-report.ts`) checks the data before anything is saved: thread links
+  must be the comment's own GitHub URL, reading-guide, decision and finding anchors must name listed
+  files, a misspelled key in any row is an error, and the verdict must agree with the findings.
+- **Two new review lanes.** `generated-code` covers what fast, often model-written code gets wrong
+  while still compiling: invented APIs, reinvented helpers, partial migrations, tests bent to pass.
+  `performance` covers round trips, unbounded work, missing indexes and timeouts. TypeScript
+  specifics move to a `langs/typescript.md` addendum, so the lanes read the same in any language.
+- **Reviews add a reading guide and a case against merging.** A review now names the hunks worth
+  reading and what to skim, shows behavior before and after, and makes the strongest argument
+  against merging. Every review-bot comment is verified and gets a disposition.
+- `github_pr_view` returns `headRefOid`, `isCrossRepository` and `mergeCommit`, so a review can
+  confirm it checked out the PR's head, fetch a fork's head instead of reading a branch with the
+  same name in the base repo, and find a merged PR's commit.
+- **Every generated page has an Auto / Light / Dark switch, Auto by default.** The dashboard,
+  focus pages, PR pages, roadmap, tax dashboard, itinerary and explainers share one block
+  (`mcp-server/src/shared/theme.ts`) that sets the theme before first paint, follows the system
+  live on Auto, and remembers one choice per browser that every page reads. The dashboard and focus pages gain a light
+  palette and the itinerary a dark one; an itinerary always prints light. A `roadmap.html` or
+  itinerary built earlier keeps its old look until the roadmap or itinerary skill renders it again.
+- **Explainers have a template.** The engineer skill writes only an explainer's body; a script
+  (`skills/engineer/scripts/explainer.ts`) checks it, parses its diagrams, and wraps it in a page
+  with a sticky top bar, a contents dropdown that tracks the section in view, and the theme switch.
+- **`/done` suggests the task to close.** After `/done `, a letter of the id or a word of the title
+  lists the open and active tasks that match, id matches first and most urgent first, so closing
+  one no longer means remembering its id.
+- **A new folder points at setup.** In a folder that isn't an agent home yet, a row above the
+  prompt has a Set up button that runs init, and init is the Tab suggestion. A folder in or under
+  a home, or one holding a `SOUL.md`, never shows it.
+- **Pin reports to the dashboard sidebar.** List them in `reports/pinned.md`, one markdown link
+  per line with an optional emoji before it (`- 🗺️ [Roadmap](plans/roadmap.html)`), relative to
+  `reports/`; `*` bullets, `%20`, `#anchors` and `<…>` targets read too. The dashboard draws them
+  as a Pinned group under Surfaces, each opening in a new tab; a listed file that is gone, or one
+  outside the home, drops out.
+- **Pins and surfaces reach the agent.** Every session's context lists the pinned reports. The
+  self-review brain pass asks about a pin whose file is gone (fix the link or unpin), and about a
+  pin, the roadmap or a project dashboard unchanged for 60 days (refresh, still accurate, unpin, or
+  promote a pin into the brain). Sync's 🧹 Brain line counts both. "Pin this report" goes through
+  the dashboard skill.
+- **The Reports page leads with the pins** as their own group, with a 📌 Pinned filter chip beside
+  the categories.
+- **Pick a project's color.** `hue:` (0–359) in a project README's frontmatter colors its card,
+  chips and focus rows; a project without one keeps the color its name hashes to.
+
+### Changed
+- **A project card shows its Roadmap and Focus links on its first line**, so they're visible
+  without expanding it, and a roadmap is a 🗺️ everywhere on the dashboard (it was 🧭).
+- **The Brain page's Injected at SessionStart list** leads with today's date and shows each
+  entry's note (how many pins, snapshots or reports), and the SessionStart hook's description
+  names the pinned reports and the home-check warnings it can add.
+- The README installs the plugin with one command, `/plugin install agent-kevin --marketplace <repo>`,
+  which adds the marketplace when it's missing.
+- **Sync's `sync_stats` tool sits in the prompt's tool list** instead of behind tool search, so
+  sync calls it directly rather than looking it up first.
+- Claude Code 2.1.293 or newer is required (mod autocomplete and tools kept out of tool search):
+  init and upgrade stop below it with `claude update`, and the SessionStart banner warns until the
+  host is updated.
+- **Review depth follows risk.** A PR under 300 changed lines with no risk-triaged file runs
+  compact: three agents carrying three lanes each, and at most two verifiers. `--full` overrides.
+  The local checks find the repo's own gates in its docs and manifests and run them with its own
+  tool. Where a repo's written conventions say nothing, a change is held to what its neighboring
+  code already does.
+- Lanes carry slugs, and findings are routed by evidence. A real defect that was already there
+  before the PR is reported under Noticed instead of being dropped.
+- PR replies answer every part of a reviewer's question, quote each comment's opening words so a
+  GitHub search finds the thread, and mark each thread To post, Posted or Follow-up on a re-run.
+  A stack of PRs gets one report.
+- The engineer skill may call `github_pr_checks` and `github_run_log` without a prompt, to read a
+  PR's CI.
+- The mermaid validator exports `parseMermaid`, and its failure line now carries Mermaid's
+  "Expecting …" hint.
+- **The Xcode pack stops asking before `RunCodeSnippet`.** Snippets run Swift outside the
+  sandbox, but so do the test and run tools on code the agent can already write, so the prompt
+  removed no capability. It fired whenever a snippet checked a value during debugging.
+  `InvokeDebuggerCommand` stays gated, since LLDB can run shell commands directly.
+- **The `guard` hook enforces the two shell rules a written rule couldn't hold.** Under Claude
+  Code a `cd` in one command carries over to every later one, so in a session launched in the
+  agent home the hook refuses a top-level `cd` that would leave it. It also refuses every command
+  from a session that has already left, until one returns. Codex starts each command in the workspace,
+  so this check runs on Claude Code only. On both hosts it refuses a pattern in the folder name
+  right under the shared temp dir (`ls -d $TMPDIR/mmd-*`), which can pick another session's
+  scratch, and a hand-picked `$TMPDIR/<name>` used anywhere but in `mktemp`. `git -C`, absolute
+  paths and a subshell `( cd <repo> && … )` pass. The PR playbook's gate commands run their `cd`
+  in a subshell now, and the release skill names the repo with `git -C` in every step. On Windows the guard reads Git Bash paths (`/c/Users/…`, `/cygdrive/c/…`) and
+  drive-letter paths as the same place, and checks Codex's PowerShell commands only for a
+  home-tree write from the wrong folder.
+
+### Removed
+- The markdown review and replies templates. The page and its card replace them, and
+  `references/pr/report.md` holds every field's rule.
+
+### Fixed
+- A post-merge PR audit can find its code after the head branch is deleted: it reads the PR's
+  merge commit from `github_pr_view` and uses that commit's first parent as the base.
+- `browser_screenshot` and `browser_pdf` of an explainer or PR page capture its diagrams drawn,
+  not their Mermaid source. The page marks when drawing has finished, including when a diagram
+  fails or the library can't load, and the capture waits for that mark.
+- On a busy day, the session context's list of today's reports is cut at the last whole entry,
+  not partway through a link.
+- **The sync band follows a sync handed to a background agent.** It used to show the run done
+  once the main turn ended, with its counters stuck at the start, save that short run to the
+  history behind the average, and answer `sync_stats` in the hand-back turn with "No sync is
+  running". The run now belongs to the loop that loaded sync, joined by every agent spawned from
+  it: their tool calls move the rail and counters, and the run ends with the loading loop's turn
+  once none of its agents is still working, so the hand-back turn stays part of it.
+
+### Upgrade
+- `script: required` — run skills/upgrade/scripts/0.7.2.ts. It drops `mcp__xcode__RunCodeSnippet` from `permissions.ask` in `.claude/settings.json` (the settings merge only adds, so the removal lives here); `mcp__xcode__InvokeDebuggerCommand` and every other entry keep their place. A home without the Xcode pack is untouched.
+- `template/AGENTS.md: mandatory` — Platform's shell-commands paragraph replaces "every git or build call starts with its own absolute `cd`" with `git -C`, absolute paths or a subshell `cd`, and keeps the absolute `cd` for commands handed to the operator. The scratch-files paragraph gains the exact-printed-name rule and names the `guard` hook, and its `mktemp` form gains a `/tmp` fallback for a Git Bash without `TMPDIR`. Context Loading's dynamic list gains today's and pinned reports.
+- `template/CLAUDE.md: mandatory` — the bridge's SessionStart sentence names today's and pinned reports.
 
 ## [0.7.1] - 2026-10-08
 

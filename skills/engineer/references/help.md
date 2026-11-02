@@ -17,7 +17,7 @@ Ask in plain words, or name the playbook: `/engineer <playbook> <target>`. It re
 |---|---|---|
 | "the export writes two rows after a retry" | **bug fix** | Reproduced first, root cause found, a failing test before the fix when cheap |
 | "add CSV export to reports" | **feature** | The data shape named first, then the real feature path proven |
-| `/engineer simplify src/billing` | **simplify** | An audit against eight criteria, findings ranked, nothing changed until you pick |
+| `/engineer simplify` | **simplify** | This session's changes (or a named target) audited, built, tested and caller-checked; clear fixes applied, judgment calls held for you |
 | "refactor the parser into stages" | **refactoring** | Behavior pinned first, removals before reshapes, equivalence proven |
 | "try both layouts and show me" | **prototype** | A throwaway behind one switch, then a recommendation |
 
@@ -44,13 +44,14 @@ A second model on your own work, code or not, is the `adversarial-review` skill.
 
 ### 🔀 Pull requests
 
-Read-only against GitHub: every output is a report in `reports/reviews/` you paste from.
+Read-only against GitHub: every output is a report in `reports/reviews/` you paste from (review and replies as a page with Copy buttons).
 
 | Ask | Playbook | You get |
 |---|---|---|
-| "review PR 142" | **pr review** | The change explained, seven lanes held to the principles, every finding verified, paste-ready comments at `file:line` |
-| "reply to the comments on my PR" | **pr replies** | Each thread judged against the code, accurate ones fixed uncommitted, a reply for every thread in scroll order |
+| "review PR 142" | **pr review** | The change explained with where to read and what it decides for you, nine lanes held to the principles, every finding and bot comment verified, on one page with diagrams and a Copy button on every comment |
+| "reply to the comments on my PR" | **pr replies** | Each thread judged against the code, accurate ones fixed uncommitted, a reply for every thread in scroll order, each with a Copy button |
 | "prep my PR for standup" | **pr walkthrough** | A standup script, the diff tour, the questions with receipts, a recording runbook; `--rehearse` quizzes you |
+| "github sweep", "what do I owe on GitHub" | **github sweep** | Every comment, review and conflict waiting on you across your PRs, reviews and issues, folded by issue on one page, a code-checked reply with a Copy button on each, and a Handled tick per item |
 
 ### 🏃 Long and multi-session work
 

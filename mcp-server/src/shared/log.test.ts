@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
-import { HOME_MARKER_FILES, LEGACY_RUNTIME_DIR, RUNTIME_DIR, agentKeyName, pluginName } from '@/shared/naming';
+import { HOME_MARKER_FILES, RUNTIME_DIR, pluginName } from '@/shared/naming';
 
 /**
  * The logger must never scaffold anything, and file output only engages for a
@@ -20,19 +20,15 @@ import { HOME_MARKER_FILES, LEGACY_RUNTIME_DIR, RUNTIME_DIR, agentKeyName, plugi
 const withHome = async (setup: (home: string) => void, fn: (home: string) => Promise<void>): Promise<void> => {
   const home = mkdtempSync(resolve(tmpdir(), 'log-test-'));
   setup(home);
-  const ownKey = agentKeyName('HOME');
   const priorHome = process.env.AGENT_HOME;
-  const priorOwn = process.env[ownKey];
   const priorFile = process.env.AGENT_LOG_FILE;
   process.env.AGENT_HOME = home;
-  delete process.env[ownKey];
   delete process.env.AGENT_LOG_FILE;
   try {
     await fn(home);
   } finally {
     if (priorHome === undefined) delete process.env.AGENT_HOME;
     else process.env.AGENT_HOME = priorHome;
-    if (priorOwn !== undefined) process.env[ownKey] = priorOwn;
     if (priorFile !== undefined) process.env.AGENT_LOG_FILE = priorFile;
     rmSync(home, { recursive: true, force: true });
   }
@@ -81,25 +77,6 @@ describe('file logging', () => {
     );
   });
 
-  // The 0.7.0 upgrade moves the data dir while the server that ran it keeps logging.
-  test('follows the data dir when it moves under a running process', async () => {
-    await withHome(
-      (home) => {
-        mkdirSync(resolve(home, LEGACY_RUNTIME_DIR), { recursive: true });
-        writeFileSync(resolve(home, LEGACY_RUNTIME_DIR, HOME_MARKER_FILES[0]), '{}\n');
-      },
-      async (home) => {
-        const { log } = await import(`@/shared/log?moved=${Date.now()}`);
-        log.info('before the move');
-        renameSync(resolve(home, LEGACY_RUNTIME_DIR), resolve(home, RUNTIME_DIR));
-        writeFileSync(resolve(home, RUNTIME_DIR, HOME_MARKER_FILES[0]), JSON.stringify({ plugin: pluginName() }));
-        log.info('after the move');
-        expect(existsSync(resolve(home, LEGACY_RUNTIME_DIR))).toBe(false);
-        expect(readFileSync(resolve(home, RUNTIME_DIR, 'logs', 'app.log'), 'utf-8')).toContain('after the move');
-      }
-    );
-  });
-
   // The planted-dir regression: a bare data dir (only runtime artifacts, no
   // marker file) is what the pre-guard logger left in worktrees. It must not
   // re-arm file logging there.
@@ -112,5 +89,29 @@ describe('file logging', () => {
         expect(existsSync(resolve(home, RUNTIME_DIR, 'logs', 'app.log'))).toBe(false);
       }
     );
+  });
+});
+
+describe('redaction', () => {
+  test.each(['GITHUB_TOKEN_ACME', 'PYLON_API_TOKEN_ACME', 'SUPPORTCANDY_APP_PASSWORD_ACME'])("a suffixed secret's value never reaches the log file (%s)", async (key) => {
+    const secret = 'fixture-owner-token-0000';
+    process.env[key] = secret;
+    try {
+      await withHome(
+        (home) => {
+          mkdirSync(resolve(home, RUNTIME_DIR), { recursive: true });
+          writeFileSync(resolve(home, RUNTIME_DIR, HOME_MARKER_FILES[0]), `${JSON.stringify({ plugin: pluginName() })}\n`);
+        },
+        async (home) => {
+          const { log } = await import(`@/shared/log?redact=${Date.now()}`);
+          log.info(`calling gh with ${secret}`);
+          const written = readFileSync(resolve(home, RUNTIME_DIR, 'logs', 'app.log'), 'utf8');
+          expect(written).not.toContain(secret);
+          expect(written).toContain('[REDACTED]');
+        }
+      );
+    } finally {
+      delete process.env[key];
+    }
   });
 });

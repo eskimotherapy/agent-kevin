@@ -2,7 +2,7 @@
 name: init
 description: Guided first-run onboarding for the agent-kevin plugin. Walks through Kevin's character (SOUL), role (IDENTITY), your basics (name, timezone), an optional web pull from your blog/site/LinkedIn/etc., your projects, goals, company and documents, and communication style — then scaffolds AGENTS.md (the harness-neutral operating manual), .claude/CLAUDE.md (the Claude Code bridge that @-imports it plus the identity stack), SOUL.md, IDENTITY.md, USER.md, .claude/settings.json, and seeds four system-architecture concept articles into knowledge/concepts/. If an AGENTS.md already exists at the home directory, Kevin's manual is appended to it; a pre-existing CLAUDE.md is never touched. Skill packs are configured inline at the end or via /agent-kevin:configure-skills any time later. Invoke once after installing the plugin.
 disable-model-invocation: true
-allowed-tools: Read, Write, Edit, AskUserQuestion, WebFetch, mcp__plugin_agent-kevin_kevin__codex_setup, mcp__plugin_agent-kevin_kevin__home_history, Bash(mkdir *), Bash(cp *), Bash(cat *), Bash(ls *), Bash(find *), Bash(git config *), Bash(readlink *), Bash(uname *), Bash(date *), Bash(echo *), Bash(test *), Bash([ *), Bash(grep *), Bash(printf *), Bash(sed *), Bash(bun *), Bash(unzip -l *)
+allowed-tools: Read, Write, Edit, AskUserQuestion, WebFetch, mcp__plugin_agent-kevin_kevin__codex_setup, mcp__plugin_agent-kevin_kevin__home_history, mcp__plugin_agent-kevin_kevin__run_upgrade, Bash(mkdir *), Bash(cp *), Bash(cat *), Bash(ls *), Bash(find *), Bash(git config *), Bash(readlink *), Bash(uname *), Bash(date *), Bash(echo *), Bash(test *), Bash([ *), Bash(grep *), Bash(printf *), Bash(sed *), Bash(bun *), Bash(unzip -l *)
 ---
 
 > Operator-invoked only. Run this when the operator named this skill, or when a skill the operator invoked calls for it as a documented step; otherwise stop and ask before doing anything. Claude Code enforces this through the frontmatter above, Codex through `agents/openai.yaml`; this line is the backstop for any host that reads neither.
@@ -20,7 +20,7 @@ that name in this file, and they are not treated the same:
   `AGENTS.md`, uses `<AGENT_NAME>` from Step 1b. Where the prose below says "Kevin" in
   a sentence addressed to the operator, substitute it. Before Step 1b the name isn't
   known yet, so say "your agent" rather than guessing.
-- **The plugin.** `agent-kevin`, `/agent-kevin:*`, `KEVIN_*`, `.state/`,
+- **The plugin.** `agent-kevin`, `/agent-kevin:*`, `.state/`,
   `kevin-avatar.jpg`, `bin/kevin`. These are the product and its namespace, not the
   persona. They stay exactly as written no matter what the operator picks.
 
@@ -28,10 +28,10 @@ that name in this file, and they are not treated the same:
 
 ## Step 0 — Resolve HOME and check idempotency
 
-Kevin's home is **the current working directory** — whatever directory the user launched `claude` from (`KEVIN_HOME` overrides it; set it only on a machine with exactly one home, see Step 9). The convention for a fresh home is **`~/Documents/Agents/<AgentName>`**: the brain lives in Documents as a browsable vault, and code repos live flat in a separate tree (e.g. `~/Developer/<Org>/<repo>`) — never inside the home. Init scaffolds into cwd only, so when cwd isn't where the home should live, the fix is to relaunch from the right directory, not to scaffold remotely.
+Kevin's home is **the current working directory** — whatever directory the user launched `claude` from (`AGENT_HOME` overrides it; set it only on a machine with exactly one agent home, see Step 9). The convention for a fresh home is **`~/Documents/Agents/<AgentName>`**: the brain lives in Documents as a browsable vault, and code repos live flat in a separate tree (e.g. `~/Developer/<Org>/<repo>`) — never inside the home. Init scaffolds into cwd only, so when cwd isn't where the home should live, the fix is to relaunch from the right directory, not to scaffold remotely.
 
 ```bash
-HOME_DIR="${KEVIN_HOME:-${AGENT_HOME:-$PWD}}"
+HOME_DIR="${AGENT_HOME:-$PWD}"
 if [ -f "$HOME_DIR/SOUL.md" ]; then
   echo "ALREADY_INITIALIZED at $HOME_DIR"
 elif git -C "$HOME_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -52,7 +52,7 @@ any project the plugin is installed into, and init appends to it when it does.)
 
 Act on the probes before anything else:
 
-- **`LEGACY_DATA_DIR`** — this home predates 0.7.0: its data dir is still `.kevin/`. Re-running init would scaffold a second data dir beside it. Tell the operator to run `/agent-kevin:upgrade` instead, which moves `.kevin/` to `.state/`, and **STOP**.
+- **`LEGACY_DATA_DIR`** — this home never ran the 0.7.0 upgrade: its data dir is still `.kevin/`, which this version neither reads nor moves to `.state/`. Re-running init would scaffold a second data dir beside it. Tell the operator to install agent-kevin v0.7.3, run `/agent-kevin:upgrade` there, then update to this version, and **STOP**.
 - **`CWD_IS_A_REPO`** — cwd is inside a git work tree that isn't a Kevin home: almost certainly a code repo, and scaffolding a brain into a repo pollutes it (SOUL.md, knowledge/, `.state/` all land in the working tree). `AskUserQuestion`:
 
   > **This looks like a code repo, not a home for Kevin's brain.** You launched `claude` in `<HOME_DIR>`, which is a git repository without a Kevin scaffold. Where should the home live?
@@ -67,26 +67,26 @@ Act on the probes before anything else:
 
 ```bash
 case "$(uname -s)" in
-  Darwin)               KEVIN_OS="macos";   PLATFORM_LABEL="macOS" ;;
-  MINGW*|MSYS*|CYGWIN*) KEVIN_OS="windows"; PLATFORM_LABEL="Windows" ;;
+  Darwin)               AGENT_PLATFORM="macos";   PLATFORM_LABEL="macOS" ;;
+  MINGW*|MSYS*|CYGWIN*) AGENT_PLATFORM="windows"; PLATFORM_LABEL="Windows" ;;
   Linux)
     if grep -qiE "microsoft|wsl" /proc/version 2>/dev/null; then
-      KEVIN_OS="wsl";   PLATFORM_LABEL="Windows (WSL2)"
+      AGENT_PLATFORM="wsl";   PLATFORM_LABEL="Windows (WSL2)"
     else
-      KEVIN_OS="linux"; PLATFORM_LABEL="Linux"
+      AGENT_PLATFORM="linux"; PLATFORM_LABEL="Linux"
     fi ;;
-  *)                    KEVIN_OS="unknown"; PLATFORM_LABEL="$(uname -s)" ;;
+  *)                    AGENT_PLATFORM="unknown"; PLATFORM_LABEL="$(uname -s)" ;;
 esac
-echo "KEVIN_OS=$KEVIN_OS"
+echo "AGENT_PLATFORM=$AGENT_PLATFORM"
 ```
 
-Carry `$KEVIN_OS` and `$PLATFORM_LABEL` through the rest of the walk.
+Carry `$AGENT_PLATFORM` and `$PLATFORM_LABEL` through the rest of the walk.
 
-**Detect the harness.** Kevin runs under Claude Code or OpenAI Codex, and a few later steps differ by host. Codex wraps this skill's text in a `<skill>` block with a `<path>`, invokes skills as `$name`, and delivers Kevin's identity stack as a `developer` message whose first line reads `<!-- kevin static context · harness: codex …`; Claude Code prefixes the skill with `Base directory for this skill:` and loads the stack through the `.claude/CLAUDE.md` `@-imports`. Set `KEVIN_HARNESS` to `codex` or `claude` and carry it through the walk.
+**Detect the harness.** Kevin runs under Claude Code or OpenAI Codex, and a few later steps differ by host. Codex wraps this skill's text in a `<skill>` block with a `<path>`, invokes skills as `$name`, and delivers Kevin's identity stack as a `developer` message whose first line reads `<!-- kevin static context · harness: codex …`; Claude Code prefixes the skill with `Base directory for this skill:` and loads the stack through the `.claude/CLAUDE.md` `@-imports`. Set `AGENT_HARNESS` to `codex` or `claude` and carry it through the walk.
 
 **Resolve the plugin checkout.** `$PLUGIN_ROOT` is the directory this skill loaded from: two levels above the skill's base directory (the `Base directory for this skill:` line under Claude Code, the `<skill>` block's `<path>` under Codex). Under Claude Code that is the same path as `${CLAUDE_PLUGIN_ROOT}`; wherever a later step says `${CLAUDE_PLUGIN_ROOT}`, use `$PLUGIN_ROOT`.
 
-**Check prerequisites — bail early if a show-stopper is missing.** Kevin's MCP server, all four hooks, and the CLI launch via `bun`, so it's a hard requirement; `git` backs the version-controlled knowledge tree, the session git-activity context, and worktrees. `python3` is **optional but recommended** — Kevin is TypeScript-first, but some tooling and integrations still reach for Python, so having it on PATH avoids friction later. `uv` is **recommended** alongside it: the manual runs Python scripts through `uv run --with <packages>`, and without `uv` the agent is left with `pip`, which the Python guard below denies. On macOS both `git` and `python3` come with the Xcode Command Line Tools (`xcode-select --install`); neither needs Homebrew. `gh` is **conditional**: nothing else uses it, but every GitHub-pack tool shells out to it — including `github_fast_forward`, which is what keeps the code checkouts current during `/agent-kevin:sync`. It is not bundled with Claude Code or this plugin, so on macOS it means Homebrew (`brew install gh`). Probing it here turns a mid-session throw into a note the operator can act on before they tick the pack. `poppler` is **optional** as well: the Read tool renders PDF pages through its `pdftoppm` binary, so install it (macOS `brew install poppler`, Linux `poppler-utils`) if you want Kevin to read PDF files. On **native Windows**, Kevin runs through **Git Bash** (the shell Claude Code uses for its Bash tool) — that's the supported Windows path and supplies the POSIX environment Kevin's commands assume; **WSL2** also works if you prefer a full Linux userland.
+**Check prerequisites — bail early if a show-stopper is missing.** Kevin's MCP server, all four hooks, and the CLI launch via `bun`, so it's a hard requirement; `git` backs the version-controlled knowledge tree, the session git-activity context, and worktrees. `python3` is **optional but recommended** — Kevin is TypeScript-first, but some tooling and integrations still reach for Python, so having it on PATH avoids friction later. `uv` is **recommended** alongside it: the manual runs Python scripts through `uv run --with <packages>`, and without `uv` the agent is left with `pip`, which the Python guard below denies. On macOS both `git` and `python3` come with the Xcode Command Line Tools (`xcode-select --install`); neither needs Homebrew. `gh` is **conditional**: nothing else uses it, but every GitHub-pack tool shells out to it — including `github_fast_forward`, which is what keeps the code checkouts current during `/agent-kevin:sync`. It is not bundled with Claude Code or this plugin, so on macOS it means Homebrew (`brew install gh`) and on Windows winget (`winget install --id GitHub.cli`). Probing it here turns a mid-session throw into a note the operator can act on before they tick the pack. `poppler` is **optional** as well: the Read tool renders PDF pages through its `pdftoppm` binary, so install it (macOS `brew install poppler`, Linux `poppler-utils`, Windows `winget install --id oschwartz10612.Poppler`) if you want Kevin to read PDF files. On **native Windows**, Kevin runs through **Git Bash** (the shell Claude Code uses for its Bash tool) — that's the supported Windows path and supplies the POSIX environment Kevin's commands assume; **WSL2** also works if you prefer a full Linux userland.
 
 ```bash
 # Probe FUNCTIONALLY, never with `command -v`. On macOS /usr/bin/git and
@@ -101,32 +101,32 @@ bun --version >/dev/null 2>&1 || MISSING+=("bun  — runs Kevin's MCP server, ho
 git --version >/dev/null 2>&1 || MISSING+=("git  — version-controls your knowledge tree, powers worktrees · https://git-scm.com")
 python3 --version >/dev/null 2>&1 || echo "NOTE: python3 not found (optional but recommended — occasionally needed for tooling/interop even though Kevin is TypeScript-first)."
 uv --version >/dev/null 2>&1 || echo "NOTE: uv not found (recommended — the manual runs Python scripts through 'uv run --with <packages>', a throwaway environment per run, so no Python on this machine gets packages installed: https://docs.astral.sh/uv)."
-command -v pdftoppm >/dev/null 2>&1 || echo "NOTE: pdftoppm not found (optional — install poppler so the Read tool can render PDFs: macOS 'brew install poppler', Linux 'poppler-utils')."
-command -v gh >/dev/null 2>&1 || echo "NOTE: gh not found (needed ONLY if you activate the GitHub pack at Step 8 — that pack's tools, including the sync code-refresh, shell out to it: macOS 'brew install gh', https://cli.github.com)."
+command -v pdftoppm >/dev/null 2>&1 || echo "NOTE: pdftoppm not found (optional — install poppler so the Read tool can render PDFs: macOS 'brew install poppler', Linux 'poppler-utils', Windows 'winget install --id oschwartz10612.Poppler', then confirm 'pdftoppm -v' in a new terminal)."
+command -v gh >/dev/null 2>&1 || echo "NOTE: gh not found (needed ONLY if you activate the GitHub pack at Step 8 — that pack's tools, including the sync code-refresh, shell out to it: macOS 'brew install gh', Windows 'winget install --id GitHub.cli', https://cli.github.com)."
+command -v jq >/dev/null 2>&1 || echo "NOTE: jq not found (optional — the wordpress-rest skill pipes JSON through it: macOS 'brew install jq', Windows 'winget install --id jqlang.jq', Linux your package manager)."
 
 # macOS only: name the RIGHT remedy. A failing git on a Mac is almost never a
 # missing git download — it's absent Command Line Tools, and the fix is
 # `xcode-select --install`, not a trip to git-scm.com.
-if [ "$KEVIN_OS" = "macos" ] && ! xcode-select -p >/dev/null 2>&1; then
+if [ "$AGENT_PLATFORM" = "macos" ] && ! xcode-select -p >/dev/null 2>&1; then
   echo "XCODE_CLT_MISSING"
 fi
 
 # Homebrew is NOT a Kevin dependency — nothing here ever calls it. It's only the
 # install path for gh/poppler on macOS, so it's worth a line just when one of
 # those is actually missing and the operator would otherwise hit a second wall.
-if [ "$KEVIN_OS" = "macos" ] && ! command -v brew >/dev/null 2>&1; then
+if [ "$AGENT_PLATFORM" = "macos" ] && ! command -v brew >/dev/null 2>&1; then
   echo "NOTE: Homebrew not found — needed only to install gh/poppler if you want them (https://brew.sh)."
 fi
-# Init itself calls the plugin's server (dashboard, history, Codex wiring), and only
-# `bun install` puts all of its packages in place: Bun's auto-install skips the patched
-# Playwright and the Chromium download in postinstall.
+# Without node_modules the plugin's server still starts on Bun's auto-install, but only
+# `bun install` runs the postinstall that downloads Chromium for the browser tools.
 test -d "${CLAUDE_PLUGIN_ROOT}/mcp-server/node_modules" || echo "DEPS_MISSING"
 printf 'MISSING: %s\n' "${MISSING[@]}"
 ```
 
 Act on the result **before** anything else:
 
-- **Native Windows (`$KEVIN_OS` = `windows`)** — supported; do **not** stop. Surface a one-line FYI and continue: *"Running on native Windows via Git Bash — the supported Windows path. (Prefer a full Linux userland? WSL2 works too.)"* The OS-specific steps below (timezone probe, external-storage suggestion, security deny-list, the `{{PLATFORM}}` label) already branch on `windows`, so the scaffold is shaped correctly. Heads-up worth surfacing once: a few pack-gated skills assume tools Git Bash lacks (e.g. `jq`), and the OS sandbox is unavailable on Windows — neither blocks the core setup.
+- **Native Windows (`$AGENT_PLATFORM` = `windows`)** — supported; do **not** stop. Surface a one-line FYI and continue: *"Running on native Windows via Git Bash — the supported Windows path. (Prefer a full Linux userland? WSL2 works too.)"* The OS-specific steps below (timezone probe, external-storage suggestion, security deny-list, the `{{PLATFORM}}` label) already branch on `windows`, so the scaffold is shaped correctly. Two heads-ups worth surfacing once, neither blocking the core setup: a few pack-gated skills assume tools Git Bash lacks (the probe's NOTE lines carry the winget commands), and Claude Code has no OS sandbox on Windows, so the only guard on `.state/secrets/` is the Read-tool deny rule and a shell command can still read it. Say that second one plainly: *"Windows has no sandbox, so a shell command could read the keys in `.state/secrets/`. If you'll store API keys or tokens there, WSL2 gives you the sandbox."*
 
 - **`XCODE_CLT_MISSING`** — the Xcode Command Line Tools aren't installed, which on a Mac is the usual root cause behind a failing `git` (and `python3`). Surface this **instead of** the generic git line when both fired, since `xcode-select --install` fixes it and a git-scm.com download is the wrong advice:
 
@@ -146,7 +146,7 @@ Act on the result **before** anything else:
   >
   > Install them, then re-run `/agent-kevin:init` — it's idempotent and picks up where you left off.
 
-- **`DEPS_MISSING`** (and `bun` not in `MISSING`) — the plugin's packages were never installed, which is the normal state after `/plugin install` from a marketplace. Substitute the real `${CLAUDE_PLUGIN_ROOT}` path and **STOP**; the sandbox can't write to the plugin folder, so this runs in the operator's own terminal:
+- **`DEPS_MISSING`** (and `bun` not in `MISSING`) — the plugin's packages were never installed, which is the normal state after `/plugin install` from a marketplace. Say *"Installing the plugin's packages (~150 MB, most of it the browser the web tools use); this can take a few minutes."*, then call `run_upgrade` with `{ install: true, pluginRoot: "<PLUGIN_ROOT>" }`, the real path substituted. It runs `bun install` from the plugin's server, outside the sandbox, which can't write to the plugin folder. On `ok: true`, continue: the relaunch at the end of init loads the installed packages, and the browser tools work from then on. On `ok: false`, or when `run_upgrade` isn't available (the server didn't connect), show its `message` and `stderr` if any, substitute the real `${CLAUDE_PLUGIN_ROOT}` path below, and **STOP**:
 
   > 🛑 **One-time install first** (~150 MB, most of it the browser the web tools use). In a normal terminal, not this session, run:
   >
@@ -179,8 +179,8 @@ Default: abort. The preservation guards below in Step 7 are what make these clai
 
 ## Step 0b — Host version gate
 
-The plugin is built against the Claude Code and Codex versions in `mcp-server/src/hosts.ts`, with
-no backwards compatibility. Check before scaffolding anything:
+The plugin is built against the Claude Code, Codex and bun versions in `mcp-server/src/hosts.ts`,
+with no backwards compatibility. Check before scaffolding anything:
 
 ```bash
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-<SKILL_BASE_DIR>/../..}"   # Claude Code fills the variable in; under Codex replace <SKILL_BASE_DIR> with this skill's base directory
@@ -193,14 +193,14 @@ gets settings and hooks the host cannot honour.
 
 ## Step 1 — Banner + intro
 
-Print the welcome banner inside a fenced code block (the fence preserves the ASCII art literally):
+Print the welcome banner inside a fenced code block (the fence preserves the ASCII art literally). Its last line is `===<NAME>=== <EMOJI>`: the home's own name in capitals and its emoji from IDENTITY.md on a re-run, `===KEVIN=== 🍌` on a fresh home:
 
 ````
 ```
  ╔═╗ ╔═╗ ╔═╗ ╔╗╔ ╔╦╗
  ╠═╣ ║ ╦ ║╣  ║║║  ║ 
  ╩ ╩ ╚═╝ ╚═╝ ╝╚╝  ╩ 
-===KEVIN=== 🍌
+===<NAME>=== <EMOJI>
 ```
 ````
 
@@ -221,7 +221,7 @@ Then below the banner, plain prose (no leading whitespace, no numbered lists —
 > ❓ Communication style and values
 > ❓ Signal topics to track in your briefings (<AGENT_NAME> proposes a starter set)
 > ❓ Keep a history of <AGENT_NAME>'s memory, so changes can be undone (recommended)
-> ❓ Optional: configure skill packs (SEO, Browser, Database, GitHub, Xcode, third-party libraries)
+> ❓ Optional: configure skill packs (SEO, Browser, Database, GitHub, Xcode, Helpdesk, App Store, Slack, third-party libraries)
 > ❓ Confirm + scaffold
 >
 > A few of the steps will prompt Claude Code for permission to run Bash commands, write files, or fetch URLs.
@@ -233,7 +233,7 @@ Then below the banner, plain prose (no leading whitespace, no numbered lists —
 The plugin is called `agent-kevin`, but the agent it scaffolds does not have to be
 called Kevin. The **display name** (what it calls itself, what the dashboard renders,
 how you address it) is pure data in `IDENTITY.md`. The **namespace** (`/agent-kevin:`
-commands, `KEVIN_*` env vars, the `.state/` data dir, MCP tool names) comes from the
+commands, the `.state/` data dir, MCP tool names) comes from the
 plugin manifest and stays put either way. Renaming costs nothing and breaks nothing.
 
 **On a re-init, the current name is the default, not `Kevin`.** Step 0's re-run path
@@ -267,8 +267,8 @@ Stage three values for Steps 2, 3 and 7:
 - `AGENT_NAME` — the answer, or `Kevin`
 - `AGENT_EMOJI` — the answer, or `🍌`
 - `AGENT_AVATAR` — the home-relative path the image will land at, which Step 7 then
-  copies to. Default name: `.claude/assets/kevin-avatar.jpg`. Renamed with an image:
-  `.claude/assets/<name-lowercased>-avatar.<ext>`. Renamed without one: empty.
+  copies to. Default name: `assets/kevin-avatar.jpg`. Renamed with an image:
+  `assets/<name-lowercased>-avatar.<ext>`. Renamed without one: empty.
 
 Decide the path here, not in Step 7 — Step 3 writes it into `IDENTITY.md` before Step 7
 runs, so leaving it open until then strands an unresolved token in the file.
@@ -321,7 +321,8 @@ init is about to create).
 After Step 9's confirmation, finish by delegating to the seed import flow: read
 `${CLAUDE_PLUGIN_ROOT}/skills/seed/references/playbooks/import.md` and follow it against the noted
 bundle path (dry-run plan → confirm → apply → credential checklist). Don't reimplement
-its steps here.
+its steps here, and don't answer its confirm for the operator: when that question can't be
+asked, ask it in plain text and wait.
 
 ---
 
@@ -383,7 +384,7 @@ NAME_DEFAULT=$(git config user.name 2>/dev/null || echo "${USER:-friend}")
 # Timezone probe is OS-specific. macOS/Linux/WSL symlink /etc/localtime into the
 # zoneinfo db, so the IANA name falls right out. Windows has no IANA tz database
 # (tzutil returns Windows-style names), so skip the probe and let the user type one.
-case "$KEVIN_OS" in
+case "$AGENT_PLATFORM" in
   macos|linux|wsl) TZ_IANA=$(readlink /etc/localtime 2>/dev/null | sed 's|.*/zoneinfo/||') ;;
   *)               TZ_IANA="" ;;
 esac
@@ -506,11 +507,11 @@ Stage `Avatar: knowledge/user/assets/avatar.<ext>` into the eventual `knowledge/
 > - Default: inside `<HOME>` (recommended)
 > - Specify custom paths
 
-Fill `<CLOUD_EXAMPLE>` from `$KEVIN_OS`: iCloud Drive on `macos`, OneDrive (`~/OneDrive`) on `windows`, OneDrive (via `/mnt/c/Users/<you>/OneDrive`) on `wsl`, Dropbox or Nextcloud on `linux`. Don't suggest iCloud on a Windows/WSL/Linux home.
+Fill `<CLOUD_EXAMPLE>` from `$AGENT_PLATFORM`: iCloud Drive on `macos`, OneDrive (`~/OneDrive`) on `windows`, OneDrive (via `/mnt/c/Users/<you>/OneDrive`) on `wsl`, Dropbox or Nextcloud on `linux`. Don't suggest iCloud on a Windows/WSL/Linux home.
 
 If the user picks "Specify", ask for three paths (plain chat or follow-up `AskUserQuestion` rounds): `AGENT_KNOWLEDGE`, `AGENT_PROJECTS`, and `AGENT_REPORTS`. Tilde-expand. Validate the paths look reasonable. Stage all three env-var values for the eventual `.zshrc` reminder in Step 9.
 
-`AGENT_REPORTS` is where the reporting skills (briefings, radar, roadmap, plans, reviews) write their outputs. Default `$HOME_DIR/reports`. Linked from `knowledge/index.md` via `reports/index.md` as a 3rd-degree context network.
+`AGENT_REPORTS` is where the reporting skills (briefings, radar, roadmap, plans, reviews, helpdesk pulses) write their outputs. Default `$HOME_DIR/reports`. Linked from `knowledge/index.md` via `reports/index.md` as a 3rd-degree context network.
 
 **If any of the three paths is OUTSIDE the agent home directory**, Step 7's `.claude/settings.local.json` write carries its grants. They name folders on this machine, so they never go in the shared `settings.json`. For each outside path, add `Read` and `Edit` rules to `permissions.allow` so the file tools reach it without prompting, and the folder itself to `sandbox.filesystem.allowWrite` so sandboxed Bash can write there:
 
@@ -519,7 +520,7 @@ If the user picks "Specify", ask for three paths (plain chat or follow-up `AskUs
 "sandbox": { "filesystem": { "allowWrite": ["<PATH>"] } }
 ```
 
-The two settings read a path differently (verified against the docs and a live probe on Claude Code 2.1.284): a permission rule reads a single leading slash as project-relative, so `<RULE_PATH>` is the absolute path with a second slash in front (`/Users/ada/notes` → `//Users/ada/notes`; a native Windows `C:\Users\ada\notes` → `//c/Users/ada/notes`), while `allowWrite` takes the plain absolute `<PATH>`. `toRulePath` in `mcp-server/src/home/settings-scope.ts` is the conversion. `Write(…)` path rules are never consulted, so none is written.
+The two settings read a path differently (verified against the docs and a live probe on Claude Code 2.1.284): a permission rule reads a single leading slash as project-relative, so `<RULE_PATH>` is the absolute path with a second slash in front (`/Users/ada/notes` → `//Users/ada/notes`; a native Windows `C:\Users\ada\notes` → `//c/Users/ada/notes`), while `allowWrite` takes the plain absolute `<PATH>`. `Write(…)` path rules are never consulted, so none is written.
 
 If all three paths are inside `<HOME>`, no extra grants needed (the home dir's `.` is already on the writable list).
 
@@ -620,7 +621,7 @@ Kevin's project settings pin which Claude model powers this home. `AskUserQuesti
 > - **Opus (Recommended)** — strong judgment for an agent trusted with your knowledge base, and stretches a usage-limited plan further.
 > - **Fable** — Anthropic's most capable tier, one step up; spends plan usage faster.
 
-Stage the answer as `KEVIN_MODEL` — the literal string `opus` or `fable` — for the settings scaffold in Step 7. If the operator picks "Other" and types a model string, stage that verbatim.
+Stage the answer as `AGENT_MODEL` — the literal string `opus` or `fable` — for the settings scaffold in Step 7. If the operator picks "Other" and types a model string, stage that verbatim.
 
 ---
 
@@ -628,8 +629,8 @@ Stage the answer as `KEVIN_MODEL` — the literal string `opus` or `fable` — f
 
 Ask the offer from step 2 of `${CLAUDE_PLUGIN_ROOT}/skills/history/SKILL.md` (read it now), worded
 exactly as there. The synced-folder sentence can't be judged yet (the tool that checks runs once
-the home exists), so leave it out here; Step 7d says it if it applies. Stage the answer as
-`KEVIN_HISTORY` (`on` or `off`). Nothing is written until Step 7d.
+the home exists), so leave it out here; Step 8b says it if it applies. Stage the answer as
+`AGENT_HISTORY` (`on` or `off`). Nothing is written until Step 8b.
 
 ---
 
@@ -639,11 +640,11 @@ Create the directory tree:
 
 ```bash
 # Resolve knowledge + projects + reports paths from Step 5c. Default = under $HOME_DIR.
-KNOWLEDGE_ROOT="${KEVIN_KNOWLEDGE:-${AGENT_KNOWLEDGE:-$HOME_DIR/knowledge}}"
-PROJECTS_ROOT="${KEVIN_PROJECTS:-${AGENT_PROJECTS:-$HOME_DIR/projects}}"
-REPORTS_ROOT="${KEVIN_REPORTS:-${AGENT_REPORTS:-$HOME_DIR/reports}}"
+KNOWLEDGE_ROOT="${AGENT_KNOWLEDGE:-$HOME_DIR/knowledge}"
+PROJECTS_ROOT="${AGENT_PROJECTS:-$HOME_DIR/projects}"
+REPORTS_ROOT="${AGENT_REPORTS:-$HOME_DIR/reports}"
 
-mkdir -p "$HOME_DIR"/.state/{config,logs} "$HOME_DIR"/.claude/assets
+mkdir -p "$HOME_DIR"/.state/{config,logs} "$HOME_DIR"/{assets,scripts/browser}
 mkdir -p "$KNOWLEDGE_ROOT"/{user/assets,concepts,memory,raw/{sessions,user,inbox,archive/inbox}}
 mkdir -p "$PROJECTS_ROOT" "$REPORTS_ROOT"
 ```
@@ -672,19 +673,19 @@ CADENCE_FILE="$HOME_DIR/.state/cadence.json"
 
 Note: do **not** create `.claude/skills/` here. Third-party skill libraries are installed via `/agent-kevin:configure-skills` after the user relaunches.
 
-Copy the agent's avatar into `.claude/assets/` so it stays out of the way at the home root but is still resolvable from `IDENTITY.md`.
+Copy the agent's avatar into `assets/`, the home's media folder, where `IDENTITY.md` links it.
 
 **Default name** — ship the bundled Kevin avatar:
 
 ```bash
-cp "${CLAUDE_PLUGIN_ROOT}/assets/kevin-avatar.jpg" "$HOME_DIR/.claude/assets/kevin-avatar.jpg"
+cp "${CLAUDE_PLUGIN_ROOT}/assets/kevin-avatar.jpg" "$HOME_DIR/assets/kevin-avatar.jpg"
 ```
 
-`AGENT_AVATAR=.claude/assets/kevin-avatar.jpg`.
+`AGENT_AVATAR=assets/kevin-avatar.jpg`.
 
 **Renamed agent with an avatar staged in Step 1b** — copy the operator's file to a
 name-matching destination (lowercase the name, keep the source extension), e.g.
-`.claude/assets/vega-avatar.png`, and set `AGENT_AVATAR` to that home-relative path.
+`assets/vega-avatar.png`, and set `AGENT_AVATAR` to that home-relative path.
 Don't ship Kevin's face under someone else's name.
 
 **Renamed agent, no avatar** — copy nothing and leave `AGENT_AVATAR` empty; Step 3
@@ -742,7 +743,7 @@ PROJECTS_IMPORT="$(importpath "$PROJECTS_REL")"
 AGENT_NAME="<the name staged in Step 1b — literal, e.g. Kevin>"
 # {{SHELL}} fills the Toolchain "Shell:" line per OS. On Windows, Claude Code's Bash tool runs under
 # Git Bash (POSIX), not PowerShell, so Kevin's commands assume bash everywhere.
-case "$KEVIN_OS" in
+case "$AGENT_PLATFORM" in
   macos)   SHELL_NOTE='zsh, Homebrew at `/opt/homebrew`' ;;
   windows) SHELL_NOTE='Git Bash (the POSIX shell Claude Code uses for its Bash tool on Windows)' ;;
   wsl)     SHELL_NOTE='bash (WSL2)' ;;
@@ -825,7 +826,7 @@ Write project settings so the plugin auto-loads on subsequent launches AND the *
 
 **`bashEditDiffEnabled` — see what Bash edited.** Under auto mode Claude Code routes file edits through the Bash tool, which hides the diff the Edit tool would have shown. This setting (Claude Code 2.1.269+) attaches a diff of the files a Bash command changed to that command's result, so a scripted edit stays reviewable in the transcript. Written when the operator's user-global settings don't set it.
 
-**Fill hardening gaps the operator's user-global settings don't cover.** Kevin ships a baseline of security + quality defaults (denies, sandbox, traffic kill, retention, render). Most operators won't have these in their user-global `~/.claude/settings.json` — for them, init must write the baseline into project settings so the protection is actually in effect. Operators who *do* already have these globally shouldn't get the same keys duplicated into the project — global already covers them, and re-writing them in project is redundant churn.
+**Fill hardening gaps the operator's user-global settings don't cover.** Kevin ships a baseline of security + quality defaults (denies, sandbox, retention, render). Most operators won't have these in their user-global `~/.claude/settings.json` — for them, init must write the baseline into project settings so the protection is actually in effect. Operators who *do* already have these globally shouldn't get the same keys duplicated into the project — global already covers them, and re-writing them in project is redundant churn.
 
 **Logic: gap-fill, not mirror.** Before writing the scaffold, `Read` `~/.claude/settings.json` (treat as empty `{}` if absent). For each baseline key below, check whether the operator already has it globally. If global covers it, **omit the key from the project scaffold** — inheritance handles it. If global does not cover it, **write the baseline value into the project scaffold**. Each `env.*` key is gap-filled independently. Upgrade re-runs the test for `permissions.deny` and `sandbox` on every run (`home-baseline.ts`), so a home whose global coverage later disappears gets the baseline back.
 
@@ -834,13 +835,25 @@ Write project settings so the plugin auto-loads on subsequent launches AND the *
 | `cleanupPeriodDays` | `99999` | Any non-empty `cleanupPeriodDays` set globally |
 | `bashEditDiffEnabled` | `true` | Global `bashEditDiffEnabled` set to any boolean |
 | `env.CLAUDE_CODE_NO_FLICKER` | `"1"` | Global `env.CLAUDE_CODE_NO_FLICKER` set to any truthy string |
-| `env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` | `"1"` | Global `env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` set to any truthy string |
 | `permissions.deny` | The full deny list below | Global `permissions.deny` is non-empty (any deny suggests the operator is curating their own — don't fight it) |
 | `sandbox` | The full sandbox block below | Global `sandbox.enabled === true` (sandbox is binary — if globally enabled, project doesn't need its own) |
 
 **`model` and `effortLevel` are not gap-filled.** `model` carries the operator's explicit Step 6c answer (`"opus"` or `"fable"`) and `effortLevel` is `"high"`; both are always written to the project scaffold so the home runs the same pair whatever the machine's global settings say. The Step 6c answer outranks the global setting and, on re-init, the prior project value; an existing project `effortLevel` is kept.
 
 **The Haiku-tier remap is not gap-filled either.** Claude Code sends its small background calls to the Haiku tier, and `env.ANTHROPIC_DEFAULT_HAIKU_MODEL` = `"claude-sonnet-5-5"` points that tier at Sonnet. It is always written to the project scaffold, whatever the global settings say. An existing project value is kept unless it is one an earlier release wrote (`claude-sonnet-4-6`), which is replaced. Upgrade reconciles the same key on every run through `home-baseline.ts`, which reads the value from this paragraph.
+
+**Baseline privacy `env` — always written, never gap-filled.** Four opt-outs keep Claude Code's own traffic to Anthropic down to the model calls: usage metrics, crash reports, `/feedback` (which uploads the transcript) and the session survey with its share-your-transcript follow-up. They go in `settings.json`, whatever the global settings say, so the policy travels with the home and its seeds. An existing value of any kind is the operator's and is kept. Never write `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`: it also turns off artifacts (so `/design` and Claude Design never appear), Remote Control and auto-updates. Upgrade reconciles these keys on every run through `home-baseline.ts`, which reads them from this block:
+
+```json
+{
+  "DISABLE_TELEMETRY": "1",
+  "DISABLE_ERROR_REPORTING": "1",
+  "DISABLE_FEEDBACK_COMMAND": "1",
+  "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1"
+}
+```
+
+The bigger privacy setting lives in the operator's Claude account, not a file. On Free, Pro and Max, Anthropic trains on chats and Claude Code sessions unless the operator turns it off, and keeps them up to 5 years instead of 30 days: claude.ai → their name → Settings → Privacy → **Help improve Claude** → off (the same path in the mobile app). Team, Enterprise and API accounts aren't trained on unless the organization opts in. Step 9 reminds them.
 
 **`statusLine` — the footer, the Claude side of the Codex `[tui]` table.** Kevin renders it (`kevin statusline`: model, folder, branch on line one; context bar, cost with the hourly rate, session time, and the Pro/Max rate-limit windows on line two). The command names this checkout, so it goes in `settings.local.json`, never the shared file; never type it — generate it and merge the object it prints:
 
@@ -850,9 +863,9 @@ bun "$PLUGIN_ROOT/bin/kevin" statusline --setting
 
 Set when absent from both home files: an operator's own `statusLine` in either is kept, and the user-level one is never touched — the home's settings outrank it in sessions started here, which is the point: this home shows its agent's footer, every other directory keeps the operator's own. A version-pinned plugin cache moves on every release, so `$upgrade` re-points the command, and the SessionStart context flags a stale one until it does. The subagent panel needs no wiring: the plugin ships its `subagentStatusLine` itself. Both take effect on relaunch.
 
-**⚠ The traffic kill suppresses auto mode's built-in default.** `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` disables feature-flag fetching, and Claude Code only engages its built-in auto-mode default when flags are reachable — so a home carrying this env (or an operator carrying it globally) silently starts every session in Manual and drowns in static-matcher prompts, with nothing on screen saying why. This is not a reason to drop the traffic kill: the printed user-settings block in the auto-mode section below carries an explicit `permissions.defaultMode: "auto"`, which bypasses the built-in default entirely and survives the flag being off. If an operator reports constant permission prompts, check this interaction first.
+**⚠ The telemetry opt-out suppresses auto mode's built-in default.** `DISABLE_TELEMETRY` disables feature-flag fetching (as `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` and `DO_NOT_TRACK` do), and Claude Code only engages its built-in auto-mode default when flags are reachable — so a home carrying this env (or an operator carrying it globally) silently starts every session in Manual and drowns in static-matcher prompts, with nothing on screen saying why. This is not a reason to drop the opt-out: the printed user-settings block in the auto-mode section below carries an explicit `permissions.defaultMode: "auto"`, which bypasses the built-in default entirely and survives the flag being off. If an operator reports constant permission prompts, check this interaction first.
 
-Baseline `permissions.deny` to write when global doesn't already have a deny list. It has a **cross-platform core** plus an **OS-specific tail** (credential store + crypto-wallet dirs, which live in different places per OS). Concatenate the core with the tail selected by `$KEVIN_OS` from Step 0 — never ship the macOS `~/Library/...` paths on a Windows/Linux/WSL home, where they're dead entries that protect nothing. (On native Windows, `$KEVIN_OS` is `windows` and the Windows `~/AppData/...` tail below applies.)
+Baseline `permissions.deny` to write when global doesn't already have a deny list. It has a **cross-platform core** plus an **OS-specific tail** (credential store + crypto-wallet dirs, which live in different places per OS). Concatenate the core with the tail selected by `$AGENT_PLATFORM` from Step 0 — never ship the macOS `~/Library/...` paths on a Windows/Linux/WSL home, where they're dead entries that protect nothing. (On native Windows, `$AGENT_PLATFORM` is `windows` and the Windows `~/AppData/...` tail below applies.)
 
 Cross-platform core (always written). The `~/.ssh`, `~/.aws`, etc. entries resolve correctly on Windows too, since Git Bash maps `~` to `%USERPROFILE%`:
 
@@ -902,7 +915,7 @@ Cross-platform core (always written). The `~/.ssh`, `~/.aws`, etc. entries resol
 ]
 ```
 
-OS-specific tail — append the block matching `$KEVIN_OS`:
+OS-specific tail — append the block matching `$AGENT_PLATFORM`:
 
 `macos`:
 
@@ -974,6 +987,7 @@ Baseline `permissions.ask` — **always written** (unioned with whatever the ope
   "Bash(gh pr merge *)",
   "Bash(gh release create *)",
   "mcp__plugin_agent-kevin_kevin__curl_run",
+  "mcp__plugin_agent-kevin_kevin__github_pr_create",
   "mcp__plugin_agent-kevin_kevin__seed_import"
 ]
 ```
@@ -984,7 +998,11 @@ The list is deliberately short. Every entry is an action that publishes somethin
 
 `curl_run` is the one sanctioned execution path in the `api-collections` skill and is deliberately never granted into `permissions.allow` by any pack walk, precisely so it always prompts. The `ask` entry is what keeps that promise once auto mode is deciding — without it, the classifier can approve an outbound request on its own.
 
+`github_pr_create` follows the same rule: no pack walk grants it, so opening a pull request always waits for the operator. It also takes over from `Bash(gh pr create *)`, which never fires in a home with the GitHub pack, since the pack denies `gh` in the shell; the Bash entry stays for homes without the pack.
+
 `seed_import` is the one entry that doesn't publish anything — it's here because it overwrites identity files (SOUL.md, IDENTITY.md) and merges permission grants and MCP server registrations into this home from a foreign bundle. A confirm per call is the right cost for that; its read-only siblings `seed_scan`/`seed_export` stay in `allow`.
+
+The MCP entries above are also marked ask-only in the plugin: the server refuses a call while the tool is missing from `permissions.ask` (a home that hasn't run the upgrade that added it, or one that removed it), since auto mode would approve it unseen. A Codex home gets the same entries as `approval_mode = "prompt"` on each tool in `.codex/config.toml`.
 
 **Auto mode cannot be configured from here.** `permissions.defaultMode: "auto"` and the whole `autoMode` block are **ignored** in `.claude/settings.json` and `.claude/settings.local.json` (since v2.1.142 and v2.1.207 respectively) — both files live in a repo, so a checked-in settings file could otherwise inject its own classifier allow rules. They only take effect from `~/.claude/settings.json` or managed settings. Init must **not** write either key, and must not touch the operator's user-global settings to set them: auto mode is already the built-in default for the plans that support it, and a global write would reach every project on their machine, not just this home.
 
@@ -994,7 +1012,7 @@ Auto mode's classifier ships an allow exception for **`~/.claude/projects/*/memo
 
 The fix is a small `autoMode` block in the operator's **user-global** settings: a mode line, an environment anchor, two allow exceptions, and two soft-denies (outbound push, identity-file replacement — the latter because an exclusion from an allow blocks nothing on its own; a git-recoverable replacement matches no default block rule). Print the block below in the Step 9 summary as an optional copy-paste, flag the tradeoff in one line, and move on. **Do not write it, do not offer to write it, and do not gate the summary on it** — the operator may be on a plan or platform where the classifier isn't available, in which case it's inert.
 
-The `defaultMode` line matters as much as the sentences: the *built-in* auto default is fragile — it needs Pro/Max/Team OAuth, reachable feature flags (which the traffic-kill env above turns off), and it skips the first session after every update. The explicit setting bypasses all of that. Without it most operators are never in auto mode at all, and the sentences do nothing.
+The `defaultMode` line matters as much as the sentences: the *built-in* auto default is fragile — it needs Pro/Max/Team OAuth, reachable feature flags (which the telemetry opt-out above turns off), and it skips the first session after every update. The explicit setting bypasses all of that. Without it most operators are never in auto mode at all, and the sentences do nothing.
 
 ```json
 {
@@ -1141,7 +1159,10 @@ Concrete approach: `Read` the existing file (treat as `{}` if absent), build the
   "effortLevel": "<\"high\" — always written; an existing project value is kept>",
   "env": {
     "CLAUDE_CODE_NO_FLICKER": "<\"1\" if global doesn't set it, else omit this key>",
-    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "<\"1\" if global doesn't set it, else omit this key>",
+    "DISABLE_TELEMETRY": "<\"1\" — always written; an existing project value is kept>",
+    "DISABLE_ERROR_REPORTING": "<\"1\" — always written; an existing project value is kept>",
+    "DISABLE_FEEDBACK_COMMAND": "<\"1\" — always written; an existing project value is kept>",
+    "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "<\"1\" — always written; an existing project value is kept>",
     "ANTHROPIC_DEFAULT_HAIKU_MODEL": "<\"claude-sonnet-5-5\" — always written; an existing project value is kept unless an earlier release wrote it>"
   },
   "sandbox": "<the uv sandbox grants above, always; merged with the full baseline sandbox block when global.sandbox.enabled !== true>",
@@ -1171,7 +1192,7 @@ Concrete approach: `Read` the existing file (treat as `{}` if absent), build the
       "mcp__plugin_agent-kevin_kevin__compile_status",
       "mcp__plugin_agent-kevin_kevin__compile_write",
       "mcp__plugin_agent-kevin_kevin__dashboard",
-      "mcp__plugin_agent-kevin_kevin__focus_write",
+      "mcp__plugin_agent-kevin_kevin__attention_write",
       "mcp__plugin_agent-kevin_kevin__home_history",
       "mcp__plugin_agent-kevin_kevin__knowledge_lint",
       "mcp__plugin_agent-kevin_kevin__links_rewrite",
@@ -1200,8 +1221,10 @@ Concrete approach: `Read` the existing file (treat as `{}` if absent), build the
       "Skill(agent-kevin:engineer)",
       "Skill(agent-kevin:find-session)",
       "Skill(agent-kevin:flywheel)",
-      "Skill(agent-kevin:focus)",
+      "Skill(agent-kevin:attention)",
       "Skill(agent-kevin:goals)",
+      "Skill(agent-kevin:guide)",
+      "Skill(agent-kevin:helpdesk)",
       "Skill(agent-kevin:history)",
       "Skill(agent-kevin:humanizer)",
       "Skill(agent-kevin:itinerary)",
@@ -1216,6 +1239,7 @@ Concrete approach: `Read` the existing file (treat as `{}` if absent), build the
       "Skill(agent-kevin:self-review)",
       "Skill(agent-kevin:seo)",
       "Skill(agent-kevin:setup-worktree)",
+      "Skill(agent-kevin:slack)",
       "Skill(agent-kevin:sync)",
       "Skill(agent-kevin:tax)",
       "Skill(agent-kevin:upgrade)",
@@ -1227,7 +1251,7 @@ Concrete approach: `Read` the existing file (treat as `{}` if absent), build the
 
 **Why no `extraKnownMarketplaces` entry?** The marketplace registration was already saved to the user's global `~/.claude/settings.json` when they first ran `/plugin marketplace add` (Option A) or were prompted to trust the marketplace (Option B). Duplicating it in the home is redundant — only `enabledPlugins` is needed to opt this specific home into agent-kevin, and it goes in `settings.local.json` (below), since the marketplace it names differs between a clone and a marketplace install.
 
-**Why only the always-on core is granted here.** Plugin-bundled MCP tools register into the session regardless of permissions — `permissions.allow` only controls whether tool calls trigger a confirm prompt. The "always-on core" (`ping`, `capture`, `compile_*`, `knowledge_lint`, `task_*`, `links_rewrite`, `memory_prune`, `report_write`, `dashboard`, `focus_write`, `home_history`, `setup_worktree`, `video_frames`, `media_transcribe`, `run_upgrade`, `codex_setup`, `seed_scan`, `seed_export`) needs no external config; the pack-gated tools need API keys or OAuth that only get set when the user opts into the matching pack. Granting them at init time would mean `settings.json` advertises packs the user never configured. Conditional grants keep `settings.json` an accurate audit trail.
+**Why only the always-on core is granted here.** Plugin-bundled MCP tools register into the session regardless of permissions — `permissions.allow` only controls whether tool calls trigger a confirm prompt. The "always-on core" (`ping`, `capture`, `compile_*`, `knowledge_lint`, `task_*`, `links_rewrite`, `memory_prune`, `report_write`, `dashboard`, `attention_write`, `home_history`, `setup_worktree`, `video_frames`, `media_transcribe`, `run_upgrade`, `codex_setup`, `seed_scan`, `seed_export`) needs no external config; the pack-gated tools need API keys or OAuth that only get set when the user opts into the matching pack. Granting them at init time would mean `settings.json` advertises packs the user never configured. Conditional grants keep `settings.json` an accurate audit trail.
 
 **`remove_worktree` is deliberately not granted.** It deletes a worktree (a destructive filesystem action), so it's left off the allow list on purpose — every call surfaces a confirm prompt the operator has to approve. Don't "fix" the asymmetry with `setup_worktree` by adding it here; the prompt is the safeguard.
 
@@ -1235,13 +1259,16 @@ Concrete approach: `Read` the existing file (treat as `{}` if absent), build the
 
 | Bucket | Tools | Granted when |
 |---|---|---|
-| Always-on core | `ping`, `capture`, `compile_*`, `memory_prune`, `task_*`, `links_rewrite`, `report_write`, `dashboard`, `focus_write`, `home_history`, `setup_worktree`, `video_frames`, `media_transcribe`, `run_upgrade`, `codex_setup`, `seed_scan`, `seed_export` | `/init` (above) |
+| Always-on core | `ping`, `capture`, `compile_*`, `memory_prune`, `task_*`, `links_rewrite`, `report_write`, `dashboard`, `attention_write`, `home_history`, `setup_worktree`, `video_frames`, `media_transcribe`, `run_upgrade`, `codex_setup`, `seed_scan`, `seed_export` | `/init` (above) |
 | SEO-gated | `serpapi_search`, `open_page_rank`, `gsc_*`, `page_speed_*`, `google_auth` | configure-skills A.2a (SEO walk) |
 | Browser-gated | `web_search`, `browser_*` | configure-skills A.2b (Browser walk) |
 | Database-gated | `database_list`, `database_query`, `database_schema`, `database_fork` | configure-skills A.2c (Database walk) |
 | GitHub-gated | `github_pr_*`, `github_run_*`, `github_issue_*`, `github_fast_forward` | configure-skills A.2d (GitHub walk) |
+| Helpdesk-gated | `helpdesk_connections`, `helpdesk_tickets`, `helpdesk_ticket`, `helpdesk_attachment`, `helpdesk_accounts`, `helpdesk_lookups`, `helpdesk_stats`, `helpdesk_note`, `helpdesk_assign` | configure-skills A.2g (Helpdesk walk) |
+| App Store-gated | `appstore_reviews` | configure-skills A.2h (App Store walk) |
+| Slack-gated | `slack_*`, `Bash(kevin slack *)`, `WebFetch(domain:slack.com)` | configure-skills A.2i (Slack walk, which also runs the OAuth sign-in) |
 
-The allow list also carries a **skill** grant for every skill but two. Skills register regardless of permissions: the grant only suppresses the confirm prompt on model invocation (whether Kevin auto-fires the skill or one skill invokes another through the Skill tool). Every skill is model-invocable except `init`, `release` and `rename-agent`, so the operator asks in plain words ("brief me", "set today's goals", "how's my site ranking", "review 142") and never has to remember a slash name. The playbook skills route inside themselves: `briefing` (morning, evening, pulse), `goals` (day, week, month, year), `seo` (audit, console, speed, serp, rank), `seed` (export, import), `project` (create, archive), `focus` and `engineer`. A skill that writes still asks before it writes: `seed` import's `seed_import` tool sits in `ask`, `project` confirms before creating or archiving, and `configure-skills`, `self-review` and the goals interviews confirm each change. A pack skill that fires on a home without its keys stops at the first missing-key error and names the `/agent-kevin:configure-skills` walk that fixes it; `seo` spends SerpAPI credit only on an explicit SERP ask or an audit anomaly.
+The allow list also carries a **skill** grant for every skill but two. Skills register regardless of permissions: the grant only suppresses the confirm prompt on model invocation (whether Kevin auto-fires the skill or one skill invokes another through the Skill tool). Every skill is model-invocable except `init`, `release` and `rename-agent`, so the operator asks in plain words ("brief me", "set today's goals", "how's my site ranking", "review 142") and never has to remember a slash name. The playbook skills route inside themselves: `briefing` (morning, evening, pulse), `goals` (day, week, month, year), `seo` (audit, console, speed, serp, rank), `seed` (export, import), `project` (create, archive), `attention` and `engineer`. A skill that writes still asks before it writes: `seed` import's `seed_import` tool sits in `ask`, `project` confirms before creating or archiving, and `configure-skills`, `self-review` and the goals interviews confirm each change. A pack skill that fires on a home without its keys stops at the first missing-key error and names the `/agent-kevin:configure-skills` walk that fixes it; `seo` spends SerpAPI credit only on an explicit SERP ask or an audit anomaly.
 
 **`init` and `release` stay slash-only** (`disable-model-invocation`, plus `agents/openai.yaml` with `policy.allow_implicit_invocation: false` for Codex, which ignores the flag, and the one-line operator-only guard): a first-run wizard and a version cut are never something to fire unasked. `release` keeps its grant so `/release` doesn't prompt.
 
@@ -1381,11 +1408,11 @@ Lists union with what the file already holds, deduped; existing scalars win exce
 
 **Secrets live in `.state/secrets/.env`, not here.** Credential pack keys (`PERPLEXITY_API_KEY`, `SERPAPI_KEY`, `OPENPAGERANK_API_KEY`, every `AGENT_DB_*`) go in the deny-gated `.state/secrets/.env` — `/agent-kevin:configure-skills` ensures that file exists and tells the user which `KEY=value` lines to add (the file is deny-gated, so Claude can't write its contents; the user edits it). Kevin's config loader surfaces it into `process.env` at boot; the settings `env` block is no longer a secrets store. `GSC_SITE_URL` is the one pack key that **stays** in `settings.local.json` `env` — it's not a credential and two skills (`wordpress-rest`, and the `seo` skill's audit) read it straight from the Bash environment, which only the settings `env` block reaches. Google OAuth client JSON + tokens live in `.state/secrets/google/`. This keeps `settings.local.json` non-secret and an accurate audit trail of what the operator opted into.
 
-Env spelling: HOME-scoped keys are written under their shared, agent-neutral `AGENT_*` names — the file's location already scopes them to this agent, and the HOME stays portable. The agent's own prefix (`KEVIN_*`) is a valid override everywhere and always wins; it's required only in machine-wide `~/.claude/settings.json`, where the prefix is what keeps one agent's value from reaching every agent on the box (which is why `KEVIN_HOME` keeps it).
+Env spelling: keys are written under their shared, agent-neutral `AGENT_*` names, the only names the plugin reads. The file's location already scopes them to this agent, and the HOME stays portable. A value in machine-wide `~/.claude/settings.json` reaches every agent home on the box, so per-home config always belongs in the home's own settings.
 
 The rule: **init owns env keys that are universal to every operator; configure-skills owns pack-gated env keys.** Kevin's universal-infra keys are `AGENT_HOME_TIMEZONE` and the optional codebase pair, so:
 
-- **Step 4b captured a real path:** write `AGENT_CODE_PATH` and derive `AGENT_GIT_REPOS` by enumerating the main-checkout git repos beside it — one level under the code root, `.git` **directory** only so sibling worktrees (whose `.git` is a pointer file) don't flood the list (it surfaces those repos' recent git activity in the SessionStart `## Recent Git Activity` block, and the focus skill's where-am-i radar scopes by the code root too — operators can append more later, `,/path/to/other/repo`, without touching plugin code).
+- **Step 4b captured a real path:** write `AGENT_CODE_PATH` and derive `AGENT_GIT_REPOS` by enumerating the main-checkout git repos beside it — one level under the code root, `.git` **directory** only so sibling worktrees (whose `.git` is a pointer file) don't flood the list (it surfaces those repos' recent git activity in the SessionStart `## Recent Git Activity` block, and the attention skill's checkpoint all radar scopes by the code root too — operators can append more later, `,/path/to/other/repo`, without touching plugin code).
 
   ```bash
   GIT_REPOS=""
@@ -1609,7 +1636,7 @@ Codex reads `AGENTS.md` natively but has no `@-import`, and as of Codex 0.153 a 
 bun "$PLUGIN_ROOT/skills/init/scripts/codex-setup.ts" --home "$HOME_DIR" --write
 ```
 
-If the operator once registered Kevin's server globally (`codex mcp add kevin …`), remove that copy with `codex mcp remove kevin` so the per-home registration is the only `kevin`. The report is `{ hooks, mcp, rules, entries, profile, notes }`, each file as `{ path, changed }`: one `SessionStart` entry delivers the static context (registered with `additionalContextLimit: 0`, since Codex otherwise truncates a hook's context at about 2,500 tokens), a `SessionEnd` and a `PreCompact` entry capture the session (the second one before Codex compacts a long thread, as on Claude Code), a `PreToolUse` entry runs the cwd-drift guard (below), the `[mcp_servers.kevin]` table launches the server with both home variables set, any MCP server a pack registered in `$HOME_DIR/.mcp.json` (the Xcode pack's `xcode`) is mirrored into its own `[mcp_servers.<name>]` table so a pack activated in Step 8 reaches Codex whether it was wired before or after, and a `[tui]` table sets the footer status line (model with reasoning, directory, branch, approval mode, context used) unless the home already has one, and a `[skills]` table sets `max_context_tokens = 10000`, the most Codex allows for its per-turn skills catalog (the default is 2% of the model window, which trims the plugin's descriptions), unless the home already sets one. The posture is read from this home's Claude settings so the hosts never drift: a `[permissions.kevin]` profile denies the model every read of `.state/secrets/` and of any `.env` (the MCP server still reads them itself), makes `.git` writable so commits stay routine, and lists the code path and any `additionalDirectories` as workspace roots; every `Bash(…)` pattern in `permissions.ask` becomes a `prefix_rule` that prompts the operator, the same gate Claude Code applies; `approvals_reviewer` stays `user` (a reviewer model denied named pushes and local commits on this plugin's tests, so it is opt-in). Other hooks, other MCP servers, other rules files, and other settings are preserved; `notes` names a policy key the operator set differently, which is kept. Under Codex (`KEVIN_HARNESS=codex`) run it without asking. Under Claude Code, ask once, always, with `AskUserQuestion`: "Do you also run OpenAI Codex from this home?" (options: "Yes, wire it now" / "No, Claude Code only"). A yes runs the generator now and carries the Codex lines of the relaunch block into Step 9; a no writes nothing, and `$upgrade` run from a Codex session wires the home later. Never skip the question silently: a home that is never asked never gets wired, and the only other route is a manual generator run. On native Windows (`$KEVIN_OS=windows`) it runs the same way (the hook commands carry the home as a double-quoted `--home=` argument, shaped to parse under sh and PowerShell alike), but say once that Codex on Windows is unverified: no Windows box has exercised the wiring, and Kevin's skills are bash while Codex runs its shell through PowerShell there.
+If the operator once registered Kevin's server globally (`codex mcp add kevin …`), remove that copy with `codex mcp remove kevin` so the per-home registration is the only `kevin`. The report is `{ hooks, mcp, rules, entries, profile, notes }`, each file as `{ path, changed }`: one `SessionStart` entry delivers the static context (registered with `additionalContextLimit: 0`, since Codex otherwise truncates a hook's context at about 2,500 tokens), a `SessionEnd` and a `PreCompact` entry capture the session (the second one before Codex compacts a long thread, as on Claude Code), a `PreToolUse` entry runs the cwd-drift guard (below), the `[mcp_servers.kevin]` table launches the server with `AGENT_HOME` set, any stdio MCP server in `$HOME_DIR/.mcp.json` that a pack registered (the Xcode pack's `xcode`) or Claude Code runs (approved, not disabled) is mirrored into its own `[mcp_servers.<name>]` table so it reaches Codex whether it was added before or after (one using `${VAR}`, which Codex would not fill in, stays out with a note), and a `[tui]` table sets the footer status line (model with reasoning, directory, branch, approval mode, context used) unless the home already has one, and a `[skills]` table sets `max_context_tokens = 10000`, the most Codex allows for its per-turn skills catalog (the default is 2% of the model window, which trims the plugin's descriptions), unless the home already sets one. The posture is read from this home's Claude settings so the hosts never drift: a `[permissions.kevin]` profile denies the model every read of `.state/secrets/` and of any `.env` (the MCP server still reads them itself), makes `.git` writable so commits stay routine, and lists the code path and any `additionalDirectories` as workspace roots; every `Bash(…)` pattern in `permissions.ask` becomes a `prefix_rule` that prompts the operator, the same gate Claude Code applies; `approvals_reviewer` stays `user` (a reviewer model denied named pushes and local commits on this plugin's tests, so it is opt-in). Other hooks, other MCP servers, other rules files, and other settings are preserved; `notes` names a policy key the operator set differently, which is kept. Under Codex (`AGENT_HARNESS=codex`) run it without asking. Under Claude Code, ask once, always, with `AskUserQuestion`: "Do you also run OpenAI Codex from this home?" (options: "Yes, wire it now" / "No, Claude Code only"). A yes runs the generator now and carries the Codex lines of the relaunch block into Step 9; a no writes nothing, and `$upgrade` run from a Codex session wires the home later. Never skip the question silently: a home that is never asked never gets wired, and the only other route is a manual generator run. On native Windows (`$AGENT_PLATFORM=windows`) it runs the same way (the hook commands carry the home as a double-quoted `--home=` argument, shaped to parse under sh and PowerShell alike), but say once that Codex on Windows is unverified: no Windows box has exercised the wiring, and Kevin's skills are bash while Codex runs its shell through PowerShell there.
 
 Then print the user-level note: Codex ignores telemetry and provider keys in a project config, the analytics, feedback, animation, and update-check keys are the operator's own rather than the home's, the context window is a cost choice for every session on the machine (the note asks for the cap Codex's model catalog serves, since a larger request is clamped to it), and the plugin never writes a user-global file, so generate the paste-ready block and quote it in Step 9 verbatim:
 
@@ -1618,14 +1645,6 @@ bun "$PLUGIN_ROOT/skills/init/scripts/codex-user-config.ts" --home "$HOME_DIR" -
 ```
 
 **Trust is the operator's step.** Codex reads a project's `.codex/config.toml` only for a trusted folder (it asks on first launch), and trusts hooks per command by content hash: an untrusted hook does not run at all (silently, under `codex exec`). Note for Step 9: the operator must trust the folder, then run `/hooks` in their next Codex session from this home and trust all four entries, or Codex sessions start without Kevin's context and are never captured.
-
-## Step 7d — History (when Step 6d staged `on`)
-
-The home exists now, so the history flow can run. Follow `skills/history/SKILL.md` from its step 1
-with the offer already answered: skip its step 2 question, then run its steps 3 and 4. Its single
-source is the skill; don't restate it here. When
-`homeSyncedBy` is set, add the skill's synced-folder sentence to the confirmation line. Record the
-outcome for the `<HISTORY_ROW>` in Step 9. `KEVIN_HISTORY=off` writes nothing.
 
 ## Step 8 — Optional: configure skill packs
 
@@ -1639,34 +1658,44 @@ The scaffold is done. Before showing the final confirmation, offer to wire up AP
 > - ☐ SEO pack (the seo skill: audit · Search Console · PageSpeed · SERP · rank; plus wordpress-rest)
 > - ☑ Browser pack **(recommended)** (browser screenshot/pdf/record + browser-flows + optional Perplexity search)
 > - ☐ Database pack (connect Kevin to one or more Postgres databases — read-only `database_list`/`database_schema`/`database_query` + `database_fork` to clone a local DB for risky schema work)
-> - ☐ GitHub pack **(recommended when you gave a code path)** (read-only PR, issue + GitHub Actions access — `github_pr_*` / `github_issue_*` / `github_run_*` — to review PRs/issues and diagnose failing CI builds, plus `github_fast_forward`, which is what keeps your checkouts current on every `/agent-kevin:sync`; needs `GITHUB_TOKEN` **and** the `gh` CLI)
+> - ☐ GitHub pack **(recommended when you gave a code path)** (PR, issue + GitHub Actions access — `github_pr_*` / `github_issue_*` / `github_run_*` — to review PRs/issues and diagnose failing CI builds, and the writes the token allows: issues and a PR's title or description, plus `github_fast_forward`, which is what keeps your checkouts current on every `/agent-kevin:sync`; needs a token per repo owner (`GITHUB_TOKEN_<OWNER>`, or one `GITHUB_TOKEN`) **and** the `gh` CLI)
 > - ☐ Xcode pack (build, test, run and debug Apple apps + Swift packages through Apple's headless Xcode MCP server, with the sandbox and permission posture the toolchain needs; Xcode 27+, no API key)
+> - ☐ Slack pack (read-only Slack through your own account: pulses, the replies you owe, external threads waiting; needs a Slack app in your workspace, which the walk helps create, and a one-time sign-in from your terminal)
 > - ☐ Third-party libraries (aaron-he-zhu SEO/GEO skills, coreyhaines31 marketing playbooks, others)
 
 Default-select **Browser** (recommended — Playwright's capture tools work immediately with no key, and Perplexity is optional: briefings use the built-in web search until a key is added). Leave the others unticked; the user ticks any they want.
 
-**Never show the Xcode row on Windows, WSL2 or Linux** — render it only when `$KEVIN_OS` = `macos`. Apple's toolchain doesn't exist on those hosts, so drop the row entirely rather than offering a pack that can only fail; a Windows operator should never see it as a choice. Leave it unticked even on macOS: plenty of Mac operators never open Xcode, and the pack asks for two manual steps (a sandbox exclusion and a sudo enablement) that are wasted on them.
+**Never show the Xcode row on Windows, WSL2 or Linux** — render it only when `$AGENT_PLATFORM` = `macos`. Apple's toolchain doesn't exist on those hosts, so drop the row entirely rather than offering a pack that can only fail; a Windows operator should never see it as a choice. Leave it unticked even on macOS: plenty of Mac operators never open Xcode, and the pack asks for two manual steps (a sandbox exclusion and a sudo enablement) that are wasted on them.
 
-**Also default-tick GitHub when Step 4b captured a real code path.** `github_fast_forward` is what keeps those checkouts current during `/agent-kevin:sync`, and it needs `GITHUB_TOKEN`; without the pack it returns `NOT_CONFIGURED` and the operator's code silently never refreshes — the one failure mode that degrades *answers* rather than surfacing an error, since Kevin keeps grounding confidently against a frozen checkout. An operator who just told init where their code lives has effectively asked for this. Leave it unticked when Step 4b returned `skip` (no checkout, nothing to fast-forward — the common case for a Kevin home). Either way it stays a tick the operator can clear.
+**Also default-tick GitHub when Step 4b captured a real code path.** `github_fast_forward` is what keeps those checkouts current during `/agent-kevin:sync`, and it needs a GitHub token; without the pack it returns `NOT_CONFIGURED` and the operator's code silently never refreshes — the one failure mode that degrades *answers* rather than surfacing an error, since Kevin keeps grounding confidently against a frozen checkout. An operator who just told init where their code lives has effectively asked for this. Leave it unticked when Step 4b returned `skip` (no checkout, nothing to fast-forward — the common case for a Kevin home). Either way it stays a tick the operator can clear.
 
 Behavior on the response:
-- **Each ticked option**: run the matching configure-skills section in order — SEO (A.2a) → Browser (A.2b) → Database (A.2c) → GitHub (A.2d) → Xcode (A.2f) → Third-party (F). The walks **never prompt for API key values or connection strings in chat** — they add MCP grants to `settings.json`, plant the `GSC_SITE_URL` placeholder, and ensure `.state/secrets/.env` exists. The user adds the secret lines + values via their editor after relaunch.
+- **Each ticked option**: run the matching configure-skills section in order — SEO (A.2a) → Browser (A.2b) → Database (A.2c) → GitHub (A.2d) → Xcode (A.2f) → Slack (A.2i) → Third-party (F). The walks **never prompt for API key values or connection strings in chat** — they add MCP grants to `settings.json`, plant the `GSC_SITE_URL` placeholder, and ensure `.state/secrets/.env` exists. The user adds the secret lines + values via their editor after relaunch.
 - **Nothing ticked**: skip — note "skill packs not activated — run `/agent-kevin:configure-skills` after relaunch" for Step 9's status block. Don't touch settings files.
 
 For each picked option: **delegate to configure-skills** — open `${CLAUDE_PLUGIN_ROOT}/skills/configure-skills/SKILL.md` and follow the matching section. Honor every per-skill skip option inside that flow; don't force the user through items they don't want.
+
+## Step 8b — History (when Step 6d staged `on`)
+
+This runs whether or not Step 8 activated a pack. The home and its packs are written now, so its
+first snapshot holds every setting init wrote. Follow `skills/history/SKILL.md` from its step 1
+with the offer already answered: skip its step 2 question, then run its steps 3 and 4. Its single
+source is the skill; don't restate it here. When
+`homeSyncedBy` is set, add the skill's synced-folder sentence to the confirmation line. Record the
+outcome for the `<HISTORY_ROW>` in Step 9. `AGENT_HISTORY=off` writes nothing.
 
 ---
 
 ## Step 9 — Confirmation
 
-Print the same banner as Step 1 for visual continuity, with `===KEVIN=== 🍌` standing alone on its line (no trailing word). The "Ready" line follows below, separated by a blank line.
+Print the same banner as Step 1 for visual continuity, with `===<NAME>=== <EMOJI>` standing alone on its line (no trailing word): the name this run settled on, in capitals, and its emoji (`KEVIN` and 🍌 when the defaults were kept). The "Ready" line follows below, separated by a blank line.
 
 ````
 ```
  ╔═╗ ╔═╗ ╔═╗ ╔╗╔ ╔╦╗
  ╠═╣ ║ ╦ ║╣  ║║║  ║ 
  ╩ ╩ ╚═╝ ╚═╝ ╝╚╝  ╩ 
-===KEVIN=== 🍌
+===<NAME>=== <EMOJI>
 ```
 ````
 
@@ -1689,15 +1718,17 @@ Blank line, then the status block as plain prose (one row per line, two-space gu
 > ✅ Concepts      4 seeded: karpathy-wiki · markdown-native-task-management · self-evolution-loop · audit-premise-decay
 > `<SKILL_PACK_ROW>`
 > `<HISTORY_ROW>`
+> ✅ Privacy       telemetry, crash reports, /feedback and the session survey off (.claude/settings.json)
+> ⏳ Training      on Free, Pro or Max, turn off **Help improve Claude**: claude.ai → your name → Settings → Privacy
 > ⏳ Custom skills none — author with `/agent-kevin:configure-skills`
 
-For `<CODEX_HOOKS_ROW>`: if Step 7c ran → `✅ Codex wiring  .codex/hooks.json (4 entries; trust them via /hooks) + .codex/config.toml (kevin MCP server, permission profile, status line, skills budget) + .codex/rules/kevin.rules (<n> prompt rules) · user-level keys: .state/updates/codex-user-config.md`; otherwise omit the row.
+For `<CODEX_HOOKS_ROW>`: if Step 7c ran → `✅ Codex wiring  .codex/hooks.json (4 entries; trust them via /hooks) + .codex/config.toml (kevin MCP server, permission profile, status line, skills budget) + .codex/rules/kevin.rules (<n> prompt rules, <m> forbidden rules) · user-level keys: .state/updates/codex-user-config.md`; otherwise omit the row.
 
 For `<WORLD_ROW>`, from Step 5d: what landed, e.g. `✅ Your world    3 projects · roadmap draft · company profile · 4 documents in the inbox`; when every part was skipped → `⏳ Your world    nothing yet — drop documents into <KNOWLEDGE>/raw/inbox/ any time and run /agent-kevin:knowledge-compile`.
 
 For `<SKILL_PACK_ROW>`, render the row based on what Step 8 did. Note: "activated" here means permissions granted + `.state/secrets/.env` ensured (and the `GSC_SITE_URL` placeholder planted), not key values — those come from the user editing `.state/secrets/.env` (secrets) and `settings.local.json` (`GSC_SITE_URL`).
 - If user skipped Step 8 entirely → `⏳ Skill packs   none activated — run /agent-kevin:configure-skills later`
-- If user activated any pack → `✅ Skill packs   <list, e.g. "SEO (perms granted; fill SERPAPI_KEY + OPENPAGERANK_API_KEY in .state/secrets/.env, GSC_SITE_URL in settings.local.json), Browser (perms granted; PERPLEXITY_API_KEY in .state/secrets/.env is optional), Database (perms granted; fill AGENT_DB_<NAME> in .state/secrets/.env), GitHub (perms granted; fill GITHUB_TOKEN in .state/secrets/.env), Xcode (xcode MCP server registered + rules seeded; two manual steps left — see .state/updates/xcode-sandbox.md and the sudo enablement)">`
+- If user activated any pack → `✅ Skill packs   <list, e.g. "SEO (perms granted; fill SERPAPI_KEY + OPENPAGERANK_API_KEY in .state/secrets/.env, GSC_SITE_URL in settings.local.json), Browser (perms granted; PERPLEXITY_API_KEY in .state/secrets/.env is optional), Database (perms granted; fill AGENT_DB_<NAME> in .state/secrets/.env), GitHub (perms granted; fill GITHUB_TOKEN_<OWNER> per repo owner in .state/secrets/.env), Xcode (xcode MCP server registered + rules seeded; three manual steps left — see .state/updates/xcode-sandbox.md, the sudo enablement and the Apple skills export)">`
 
 For `<HISTORY_ROW>`: history turned on → `✅ History      on, kept in <gitDir> (a snapshot every sync)`; declined, or git not installed → `⏳ History      off — turn it on any time with /agent-kevin:history`; stopped before the first snapshot (setup reported `refused` or `failed`) → `⏳ History      not started — finish it with /agent-kevin:history`; the folder already had version history set up some other way (`managed-by-you`) → `✅ History      your own setup, left as it is`; its saved history is gone (`history-missing`) and the operator chose not to start over → `⏳ History      not started — start a new one with /agent-kevin:history`.
 
@@ -1707,8 +1738,6 @@ For the operating-manual row:
 - No collision: `<MANUAL_PATH>` = `AGENTS.md`
 - Collision detected (pre-existing project AGENTS.md): `<MANUAL_PATH>` = `AGENTS.md (appended)` — also append a callout line:
   > ℹ️ Existing `AGENTS.md` detected at home — Kevin's operating manual was appended below your content, and `.claude/CLAUDE.md` bridges it for Claude Code. Review the combined file once; your prior text is untouched.
-- Re-init of a home still on the pre-0.4.0 layout (`$HOME_DIR/CLAUDE.md` exists and `grep -q '^## Memory Routing'` matches it): the old manual is still there and Claude Code will load it alongside the new files — append a callout line:
-  > ℹ️ Your previous operating manual is still at `CLAUDE.md`. Run `/agent-kevin:upgrade` to move it aside (it backs up, then removes the duplicate) so the manual isn't loaded twice.
 
 Blank line, then the **Next** heading (same style as Ready), then the relaunch prose. **Important: the user must exit and relaunch** so the new `.claude/settings.json` and `.claude/settings.local.json` are picked up by Claude Code:
 
@@ -1720,20 +1749,22 @@ Blank line, then the **Next** heading (same style as Ready), then the relaunch p
 >   - `SERPAPI_KEY` — SEO pack (https://serpapi.com)
 >   - `OPENPAGERANK_API_KEY` — SEO pack (https://openpagerank.com)
 >   - `AGENT_DB_<NAME>` — Database pack: one Postgres connection string per line
->   - `GITHUB_TOKEN` — GitHub pack: a fine-grained, read-only PAT (PRs·Issues·Metadata·Actions·Contents — NOT Workflows; there is no Checks permission for PATs). Needs the `gh` CLI on PATH (`brew install gh`).
+>   - `GITHUB_TOKEN_<OWNER>` — GitHub pack: one fine-grained, read-only PAT per repo owner (PRs·Issues·Metadata·Actions·Contents — NOT Workflows; there is no Checks permission for PATs), named for the owner (`my-org` → `GITHUB_TOKEN_MY_ORG`); `GITHUB_TOKEN` covers any owner without its own. Needs the `gh` CLI on PATH (`brew install gh`).
 > - **Private config → `<HOME_DIR>/.claude/settings.local.json`** `env`: init wrote `AGENT_HOME_TIMEZONE` (your home base — sessions flag traveling when the machine timezone differs), plus `AGENT_CODE_PATH` / `AGENT_GIT_REPOS` if you gave a codebase path at Step 4b. Set `GSC_SITE_URL` here (your Search Console property — not a secret, and Bash-based SEO skills read it from here) before running `mcp__plugin_agent-kevin_kevin__google_auth`. For Google, drop the OAuth client JSON at `<HOME_DIR>/.state/secrets/google/google-oauth-client.json`.
 >
 > Didn't tick a pack at Step 8? Run `/agent-kevin:configure-skills` later — it adds permissions, ensures `.state/secrets/.env` exists, and tells you the lines to add via your editor. Tools whose key is missing stay loaded but return "missing env var" if called — add the line any time later and the next session picks it up.
 >
 > **Always launch <AGENT_NAME> from its home — `<HOME_DIR>`.** The habit is `cd <HOME_DIR> && claude` every time. The home is then resolved from where you launched, and a session that `cd`s off into a repo mid-flight still resolves correctly, because the launch directory doesn't roam even when your shell does.
 >
+> **Should <AGENT_NAME> bill a different Claude account than your `/login`?** Most people skip this. If you do, follow [Billing per agent](https://agentlayer.one/docs/reference/billing): the token goes in `<HOME_DIR>/.state/secrets/.env.claude.json`, and from then on you start <AGENT_NAME> with `agent` instead of `claude`.
+>
 > **Optional pin — only if you run exactly one home.** If you also want sessions started *outside* any home (a bare repo, the user-level session-capture hook from the README) to route here, add this to your **user-level** settings at `~/.claude/settings.json` under `env`:
 >
 > ```json
-> { "env": { "KEVIN_HOME": "<HOME_DIR>" } }
+> { "env": { "AGENT_HOME": "<HOME_DIR>" } }
 > ```
 >
-> **Do not set this if you have, or might later have, more than one agent-kevin home** (say a work agent and a personal one). It's machine-wide and it wins outright over launch-directory resolution, so it captures *every* session for one home and makes the others unreachable. With multiple homes, isolation comes from where you launch, and the pin actively breaks it. Same rule for any other `KEVIN_*` var in user-level settings: one value, every home. Per-home config belongs in `<HOME>/.claude/settings.local.json` under the neutral `AGENT_*` names. (Whatever you choose is visible on the dashboard's System → Environment page, with a tooltip explaining it.)
+> **Do not set this if you have, or might later have, more than one agent home on this machine** (a work agent and a personal one, or another agent plugin's home). It's machine-wide and it wins outright over launch-directory resolution, so it captures *every* session for one home and makes the others unreachable. With multiple homes, isolation comes from where you launch, and the pin actively breaks it. Same rule for any other `AGENT_*` var in user-level settings: one value, every home. Per-home config belongs in `<HOME>/.claude/settings.local.json` under the neutral `AGENT_*` names. (Whatever you choose is visible on the dashboard's System → Environment page, with a tooltip explaining it.)
 >
 > **Then relaunch.** The plugin registration in `.claude/settings.local.json` only takes effect on a fresh session. Exit now (`/exit` or Ctrl+D) and relaunch:
 >

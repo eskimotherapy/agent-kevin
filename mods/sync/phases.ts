@@ -31,6 +31,7 @@ const phase = (id: string, parts: Partial<Omit<Phase, 'id'>>): Phase => ({
  * Sync's steps in order, keyed by the tools and scripts each one calls.
  */
 export const PHASES: readonly Phase[] = [
+  phase('snapshot', { scripts: ['snapshot-brain.ts'] }),
   phase('code', { tools: ['github_fast_forward'] }),
   phase('compile', { tools: ['compile_status', 'compile_next', 'compile_write'] }),
   phase('lint', { tools: ['knowledge_lint'] }),
@@ -40,18 +41,21 @@ export const PHASES: readonly Phase[] = [
     tools: ['task_query', 'task_get', 'task_update', 'task_thread', 'task_close', 'task_create'],
     reports: [{ category: 'briefings', skill: 'flywheel' }]
   }),
-  phase('attention', { tools: ['task_scan'], scripts: ['cadence.ts', 'brain-audit.ts'] }),
+  phase('attention', {
+    tools: ['task_scan', 'helpdesk_connections', 'helpdesk_stats', 'appstore_reviews', 'github_sweep'],
+    scripts: ['cadence.ts', 'review-reads.ts', 'brain-audit.ts']
+  }),
   phase('briefing', {
-    tools: ['focus_write', 'web_search', 'WebSearch'],
+    tools: ['attention_write', 'web_search', 'WebSearch'],
     reports: [{ category: 'briefings' }]
   }),
-  phase('radar', { skills: ['focus'], reports: [{ category: 'radar' }] }),
+  phase('radar', { skills: ['attention'], reports: [{ category: 'radar' }] }),
   phase('dashboard', { tools: ['dashboard'] }),
   phase('history', { scripts: ['commit-brain.ts'] }),
   phase('next', {
     tools: ['AskUserQuestion'],
     scripts: ['review-defer.ts'],
-    skills: ['goals', 'roadmap', 'self-review']
+    skills: ['goals', 'roadmap', 'self-review', 'engineer', 'slack']
   })
 ];
 

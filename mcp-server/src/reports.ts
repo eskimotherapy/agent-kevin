@@ -16,12 +16,13 @@
  */
 import { FILES, FOLDERS, PLUGIN_NAME } from '@/config';
 import { nowISO, nowTimeCompact, todayDate } from '@/shared/date';
+import { readTextAsync } from '@/shared/text';
 import { writeFileAtomic } from '@/shared/utils';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { relative, resolve } from 'node:path';
 
-export type ReportCategory = 'briefings' | 'plans' | 'radar' | 'api' | 'reviews';
+export type ReportCategory = 'briefings' | 'plans' | 'radar' | 'api' | 'reviews' | 'helpdesk' | 'slack';
 
 export type ReportStatus = 'clean' | 'findings' | 'critical' | 'draft';
 
@@ -151,10 +152,20 @@ function renderReport(input: WriteReportInput, created: string): string {
 function yamlScalar(value: string): string {
   // Quote when the value contains YAML-significant characters or has leading
   // whitespace / a leading `-` (list marker). Mid-value hyphens are fine bare.
-  if (/^\s|\s$|^-|[:#?{}\[\],&*!|>'%@`"]/.test(value)) {
+  // Text YAML reads back as another type (`745`, `true`, `null`) is quoted too,
+  // or Obsidian flags a mixed-type list in Properties.
+  if (/^\s|\s$|^-|[:#?{}\[\],&*!|>'%@`"]/.test(value) || !readsBackAsString(value)) {
     return JSON.stringify(value);
   }
   return value;
+}
+
+function readsBackAsString(value: string): boolean {
+  try {
+    return Bun.YAML.parse(value) === value;
+  } catch {
+    return false;
+  }
 }
 
 function yamlValue(value: FrontmatterValue): string {
@@ -184,7 +195,7 @@ async function updateIndex(entry: IndexEntry): Promise<boolean> {
 
 async function readIndexOrInit(): Promise<string> {
   try {
-    return await readFile(FILES.REPORTS_INDEX, 'utf-8');
+    return await readTextAsync(FILES.REPORTS_INDEX);
   } catch {
     return INDEX_PREAMBLE;
   }

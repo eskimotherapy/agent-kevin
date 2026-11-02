@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BrainCommitStatus, commitBrain, parseStatusZ } from "./commit-brain";
+import { BrainCommitStatus, START_MESSAGE, commitBrain, parseStatusZ } from "./commit-brain";
 
 /**
  * Guard matrix for the brain committer. Always runs against scratch repos under
@@ -34,8 +34,8 @@ const seedHome = (home: string, initArgs: string[] = []): string => {
   git(home, "init", "-b", "main", ...initArgs);
   git(home, "config", "user.email", "test@example.com");
   git(home, "config", "user.name", "Test");
-  mkdirSync(join(home, ".kevin"), { recursive: true });
-  write(home, ".gitignore", ".env\n.kevin/*\n");
+  mkdirSync(join(home, ".state"), { recursive: true });
+  write(home, ".gitignore", ".env\n.state/*\n");
   for (const file of SEED_FILES.slice(1)) {
     write(home, file, `seed ${file}\n`);
   }
@@ -149,6 +149,58 @@ describe("commitBrain grouping", () => {
     rmSync(home, { recursive: true, force: true });
   });
 
+  test("the opening snapshot is one commit across every group; strays and secrets still stay out", () => {
+    const home = makeHome();
+    write(home, "knowledge/index.md", "changed\n");
+    write(home, "projects/TASKS.md", "changed\n");
+    write(home, "dashboard.html", "changed\n");
+    write(home, ".env", "SECRET=1\n");
+    write(home, "stray.txt", "scratch\n");
+
+    const outcome = commitBrain(home, { start: true });
+    expect(outcome.status).toBe(BrainCommitStatus.Committed);
+    expect(outcome.commits.map((entry) => entry.message)).toEqual([START_MESSAGE]);
+    expect(filesIn(home, outcome.commits[0].sha).sort()).toEqual([
+      "M\tdashboard.html",
+      "M\tknowledge/index.md",
+      "M\tprojects/TASKS.md",
+    ]);
+    expect(outcome.leftUncommitted).toEqual(["stray.txt"]);
+    expect(git(home, "ls-files")).not.toContain(".env");
+    expect(commitBrain(home, { start: true }).status).toBe(BrainCommitStatus.Clean);
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  test("the opening snapshot keeps the same guards: a remoted brain is skipped", () => {
+    const home = makeHome();
+    git(home, "remote", "add", "origin", "git@github.com:acme/brain.git");
+    write(home, "knowledge/index.md", "changed\n");
+    expect(commitBrain(home, { start: true }).status).toBe(BrainCommitStatus.SkippedHasRemote);
+    expect(commitCount(home)).toBe(1);
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  test("assets/ and scripts/ land in the state commit beside .claude/; a flow's .env stays out", () => {
+    const home = makeHome();
+    write(home, ".claude/assets/avatar.jpg", "jpeg\n");
+    git(home, "add", ".claude/assets/avatar.jpg");
+    git(home, "commit", "-qm", "track the avatar");
+    unlinkSync(join(home, ".claude/assets/avatar.jpg"));
+    write(home, "assets/avatar.jpg", "jpeg\n");
+    write(home, "scripts/browser/digest/flow.ts", "export {};\n");
+    write(home, "scripts/browser/digest/.env", "TOKEN=1\n");
+
+    const outcome = commitBrain(home);
+    expect(outcome.commits.map((entry) => entry.message)).toEqual(["Sync: update state"]);
+    expect(filesIn(home, outcome.commits[0].sha).sort()).toEqual([
+      "A\tscripts/browser/digest/flow.ts",
+      "R100\t.claude/assets/avatar.jpg\tassets/avatar.jpg",
+    ]);
+    expect(outcome.leftUncommitted).toEqual([]);
+    expect(git(home, "ls-files")).not.toContain(".env");
+    rmSync(home, { recursive: true, force: true });
+  });
+
   test("tracked change outside every group falls through to the state commit", () => {
     const home = makeHome();
     write(home, "notes.md", "tracked root file\n");
@@ -191,7 +243,7 @@ describe("commitBrain grouping", () => {
     const gitDir = join(root, "data.git");
     mkdirSync(home);
     seedHome(home, ["--separate-git-dir", gitDir]);
-    write(home, ".gitignore", ".env\n.kevin/*\n.claude/settings.local.json\n");
+    write(home, ".gitignore", ".env\n.state/*\n.claude/settings.local.json\n");
     git(home, "commit", "-qam", "ignore local settings");
     write(home, ".claude/settings.local.json", JSON.stringify({ env: { AGENT_HOME_GIT_DIR: gitDir } }));
     unlinkSync(join(home, ".git"));

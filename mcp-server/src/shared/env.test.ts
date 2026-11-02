@@ -2,8 +2,8 @@ import { describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
-import { HOME_MARKER_FILES, LEGACY_RUNTIME_DIR, RUNTIME_DIR, agentKeyName, pluginName } from './naming';
-import { agentHomePath, env, isAgentHome, loadSecretsEnv, readEnvFile } from './env';
+import { HOME_MARKER_FILES, RUNTIME_DIR, legacyEnvPrefix, pluginName } from './naming';
+import { agentHomePath, env, githubTokenKeyFor, isAgentHome, isGitHubTokenKey, loadSecretsEnv, namedKeys, readEnvFile, suffixedKey } from './env';
 import { secretsReadBlocked } from './sandbox-probe';
 import { loadSettingsEnv } from './settings-env';
 
@@ -16,18 +16,18 @@ const scaffoldDataDir = (home: string): void => {
 // AGENT_HOME-dependent assertions run synchronously (no awaits) so the mutation
 // never interleaves with pipeline.test.ts, which shares process.env.
 
-const OWN_HOME_KEY = agentKeyName('HOME');
+const LEGACY_HOME_KEY = `${legacyEnvPrefix()}HOME`;
 
 /** Run `fn` with both home spellings restored after, `mutate` applied first. */
 const withHomeEnv = <T>(mutate: () => void, fn: () => T): T => {
-  const originalOwn = process.env[OWN_HOME_KEY];
+  const originalOwn = process.env[LEGACY_HOME_KEY];
   const originalShared = process.env.AGENT_HOME;
   mutate();
   try {
     return fn();
   } finally {
     for (const [key, original] of [
-      [OWN_HOME_KEY, originalOwn],
+      [LEGACY_HOME_KEY, originalOwn],
       ['AGENT_HOME', originalShared]
     ] as const) {
       if (original === undefined) {
@@ -48,7 +48,7 @@ describe('agentHomePath', () => {
     process.chdir(dir);
     try {
       return withHomeEnv(() => {
-        delete process.env[OWN_HOME_KEY];
+        delete process.env[LEGACY_HOME_KEY];
         delete process.env.AGENT_HOME;
         if (projectDir === undefined) {
           delete process.env.CLAUDE_PROJECT_DIR;
@@ -69,7 +69,7 @@ describe('agentHomePath', () => {
   test('the shared AGENT_HOME resolves when set', () => {
     withHomeEnv(
       () => {
-        delete process.env[OWN_HOME_KEY];
+        delete process.env[LEGACY_HOME_KEY];
         process.env.AGENT_HOME = '/some/agent/home';
       },
       () => {
@@ -78,14 +78,14 @@ describe('agentHomePath', () => {
     );
   });
 
-  test(`this agent's override (${OWN_HOME_KEY}) beats the shared AGENT_HOME`, () => {
+  test(`a legacy ${LEGACY_HOME_KEY} is ignored; AGENT_HOME decides`, () => {
     withHomeEnv(
       () => {
         process.env.AGENT_HOME = '/shared/base/home';
-        process.env[OWN_HOME_KEY] = '/agent/own/home';
+        process.env[LEGACY_HOME_KEY] = '/agent/legacy/home';
       },
       () => {
-        expect(agentHomePath()).toBe('/agent/own/home');
+        expect(agentHomePath()).toBe('/shared/base/home');
       }
     );
   });
@@ -147,11 +147,6 @@ describe('agentHomePath', () => {
     return home;
   };
 
-  // A home the 0.7.0 upgrade hasn't moved yet keeps working through its agent-named dir.
-  test.each(unproven)('anchors on a legacy data dir whose version.json %s', (_label, content) => {
-    expect(isAgentHome(homeWithVersion(LEGACY_RUNTIME_DIR, content))).toBe(true);
-  });
-
   test.each(unproven)('does not anchor on a .state whose version.json %s', (_label, content) => {
     expect(isAgentHome(homeWithVersion(RUNTIME_DIR, content))).toBe(false);
   });
@@ -208,29 +203,18 @@ describe('agentHomePath', () => {
   });
 });
 
-describe('env per-agent override', () => {
-  test("this agent's own spelling beats the shared AGENT_* name", () => {
+describe('env legacy prefix', () => {
+  test('a legacy-prefixed spelling never resolves for its AGENT_* name', () => {
     process.env.AGENT_PROBE_OVERRIDE = 'shared';
-    process.env[agentKeyName('PROBE_OVERRIDE')] = 'own';
-    try {
-      expect(env('AGENT_PROBE_OVERRIDE')).toBe('own');
-    } finally {
-      delete process.env.AGENT_PROBE_OVERRIDE;
-      delete process.env[agentKeyName('PROBE_OVERRIDE')];
-    }
-  });
-
-  test('the shared AGENT_* name is used when no override is set', () => {
-    process.env.AGENT_PROBE_OVERRIDE = 'shared';
+    process.env[`${legacyEnvPrefix()}PROBE_OVERRIDE`] = 'legacy';
     try {
       expect(env('AGENT_PROBE_OVERRIDE')).toBe('shared');
+      delete process.env.AGENT_PROBE_OVERRIDE;
+      expect(env('AGENT_PROBE_OVERRIDE')).toBeUndefined();
     } finally {
       delete process.env.AGENT_PROBE_OVERRIDE;
+      delete process.env[`${legacyEnvPrefix()}PROBE_OVERRIDE`];
     }
-  });
-
-  test('non-AGENT_ keys get no override resolution', () => {
-    expect(env('PROBE_OVERRIDE_UNSET_XYZ')).toBeUndefined();
   });
 });
 
@@ -250,8 +234,8 @@ describe('readEnvFile', () => {
     const secretsPath = resolve(home, RUNTIME_DIR, 'secrets', '.env');
     mkdirSync(resolve(home, RUNTIME_DIR, 'secrets'), { recursive: true });
     writeFileSync(secretsPath, 'GITHUB_TOKEN=ghp_realsecretvalue\n');
-    const flowPath = resolve(home, '.claude', 'browser-flows', 'x', '.env');
-    mkdirSync(resolve(home, '.claude', 'browser-flows', 'x'), { recursive: true });
+    const flowPath = resolve(home, 'scripts', 'browser', 'x', '.env');
+    mkdirSync(resolve(home, 'scripts', 'browser', 'x'), { recursive: true });
     writeFileSync(flowPath, 'CARD=4111111111111111\n');
 
     withHomeEnv(
@@ -262,23 +246,6 @@ describe('readEnvFile', () => {
         expect(readEnvFile(secretsPath)).toEqual({});
         expect(readEnvFile(resolve(home, RUNTIME_DIR, 'secrets', 'nested', '.env'))).toEqual({});
         expect(readEnvFile(flowPath)).toEqual({ CARD: '4111111111111111' });
-      }
-    );
-  });
-
-  // A home the upgrade hasn't moved yet still keeps its keys in the legacy store.
-  test('refuses the legacy secret store too', () => {
-    const home = mkdtempSync(resolve(tmpdir(), 'kevin-home-'));
-    const legacyPath = resolve(home, LEGACY_RUNTIME_DIR, 'secrets', '.env');
-    mkdirSync(resolve(home, LEGACY_RUNTIME_DIR, 'secrets'), { recursive: true });
-    writeFileSync(legacyPath, 'GITHUB_TOKEN=ghp_realsecretvalue\n');
-
-    withHomeEnv(
-      () => {
-        process.env.AGENT_HOME = home;
-      },
-      () => {
-        expect(readEnvFile(legacyPath)).toEqual({});
       }
     );
   });
@@ -380,5 +347,31 @@ describe('loadSettingsEnv', () => {
     } finally {
       for (const key of ['SETTINGS_A', 'SETTINGS_B', 'SETTINGS_C', 'SETTINGS_D']) delete process.env[key];
     }
+  });
+});
+
+describe('named connection keys', () => {
+  test('a connection name maps to one suffixed key, and every set one is found', () => {
+    expect(suffixedKey('PYLON_API_TOKEN', 'acme-shop')).toBe('PYLON_API_TOKEN_ACME_SHOP');
+    process.env.FIXTURE_HD_KEY_ACME = 'set';
+    process.env.FIXTURE_HD_KEY_BETA = ' ';
+    try {
+      expect(namedKeys('FIXTURE_HD_KEY')).toEqual([{ name: 'acme', envKey: 'FIXTURE_HD_KEY_ACME' }]);
+    } finally {
+      delete process.env.FIXTURE_HD_KEY_ACME;
+      delete process.env.FIXTURE_HD_KEY_BETA;
+    }
+  });
+});
+
+describe('GitHub token keys', () => {
+  test("an owner's login maps to one key, hyphens as underscores", () => {
+    expect(githubTokenKeyFor('my-org')).toBe('GITHUB_TOKEN_MY_ORG');
+    expect(githubTokenKeyFor('Acme')).toBe('GITHUB_TOKEN_ACME');
+  });
+
+  test('the catch-all and every owner key count as GitHub tokens, nothing else does', () => {
+    expect(['GITHUB_TOKEN', 'GITHUB_TOKEN_ACME'].every(isGitHubTokenKey)).toBe(true);
+    expect(['GITHUB_TOKENS', 'GH_TOKEN', 'MY_GITHUB_TOKEN'].some(isGitHubTokenKey)).toBe(false);
   });
 });

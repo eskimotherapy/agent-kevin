@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { agentKeyName, LEGACY_RUNTIME_DIR, pluginName } from '../../../mcp-server/src/shared/naming';
+import { pluginName } from '../../../mcp-server/src/shared/naming';
 
 const PLUGIN_NAME = pluginName();
 const AGENT_SLUG = PLUGIN_NAME.replace(/^agent-/, '');
@@ -12,7 +12,7 @@ const SCRIPT = resolve(import.meta.dir, 'home-baseline.ts');
 const TEMPLATE = readFileSync(resolve(import.meta.dir, '..', '..', '..', 'templates', '.gitignore'), 'utf-8');
 const MISSING_GRANTS = [
   `Skill(${PLUGIN_NAME}:dashboard)`,
-  `Skill(${PLUGIN_NAME}:focus)`,
+  `Skill(${PLUGIN_NAME}:attention)`,
   `Skill(${PLUGIN_NAME}:humanizer)`,
   `Skill(${PLUGIN_NAME}:setup-worktree)`,
   `Skill(${PLUGIN_NAME}:plan-spec)`,
@@ -45,9 +45,7 @@ const claudeDirWith = (settings: object = {}): string => {
   return dir;
 };
 const run = (home: string, extra: string[] = [], reports?: string) => {
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter(([key]) => key !== `${agentKeyName('REPORTS')}` && key !== 'AGENT_REPORTS')
-  );
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== 'AGENT_REPORTS'));
   const claudeDir = extra.includes('--claude-dir') ? [] : ['--claude-dir', claudeDirWith()];
   const proc = spawnSync(process.execPath, [SCRIPT, '--home', home, ...claudeDir, ...extra], {
     encoding: 'utf-8',
@@ -176,7 +174,7 @@ describe('home-baseline settings', () => {
     const missing = run(home).settings.allowMissing;
     expect(missing).not.toContain(`Skill(${PLUGIN_NAME}:plan-spec)`);
     expect(missing).not.toContain(`Skill(${PLUGIN_NAME}:humanizer)`);
-    expect(missing).toContain(`Skill(${PLUGIN_NAME}:focus)`);
+    expect(missing).toContain(`Skill(${PLUGIN_NAME}:attention)`);
   });
 
   test('reports a retired skill grant with its successor, and its ask placement decides the successor', () => {
@@ -199,6 +197,18 @@ describe('home-baseline settings', () => {
     expect(settings.allowMissing).not.toContain(`Skill(${PLUGIN_NAME}:seed)`);
     expect(settings.allowMissing).not.toContain(`Skill(${PLUGIN_NAME}:briefing)`);
     expect(fresh.retiredGrants).toEqual([]);
+  });
+
+  test('reports a retired tool grant with its successor, and its ask placement decides the successor', () => {
+    const tool = (name: string) => `mcp__plugin_${PLUGIN_NAME}_${AGENT_SLUG}__${name}`;
+    const home = scratchHome({
+      settings: { permissions: { allow: baselineAllowMinus([tool('attention_write')]), ask: [tool('focus_write')] } }
+    });
+    const { settings } = run(home);
+    expect(settings.retiredGrants).toEqual([
+      { list: 'ask', entry: tool('focus_write'), replacement: [tool('attention_write')] }
+    ]);
+    expect(settings.allowMissing).not.toContain(tool('attention_write'));
   });
 
   test('backfills an ask guard even when the entry sits in allow, never when it sits in deny', () => {
@@ -234,7 +244,7 @@ describe('home-baseline settings', () => {
   // A curated global list names the stores its author knew of, and this one moved in 0.7.0.
   test('keeps the secrets store guarded even under a curated global deny list and sandbox', () => {
     const global = {
-      permissions: { deny: [`Read(//**/${LEGACY_RUNTIME_DIR}/secrets/**)`] },
+      permissions: { deny: ['Read(//**/.kevin/secrets/**)'] },
       sandbox: { enabled: true }
     };
     const curated = run(scratchHome(), ['--claude-dir', claudeDirWith(global)]).settings;
@@ -317,10 +327,38 @@ describe('home-baseline settings', () => {
     expect(haikuOf({ ANTHROPIC_DEFAULT_HAIKU_MODEL: 'claude-sonnet-5-5' })).toBeNull();
     expect(haikuOf({ ANTHROPIC_DEFAULT_HAIKU_MODEL: 'claude-haiku-4-5' })).toBeNull();
   });
+
+  test('privacyEnvMissing lists the opt-outs neither home file sets, whatever their value', () => {
+    const privacy = [
+      'DISABLE_TELEMETRY',
+      'DISABLE_ERROR_REPORTING',
+      'DISABLE_FEEDBACK_COMMAND',
+      'CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY'
+    ];
+    expect(fresh.privacyEnvMissing).toEqual(privacy);
+    const split = scratchHome({
+      settings: { env: { DISABLE_TELEMETRY: '0', DISABLE_ERROR_REPORTING: '1' } },
+      local: { env: { DISABLE_FEEDBACK_COMMAND: '1' } }
+    });
+    expect(run(split).settings.privacyEnvMissing).toEqual(['CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY']);
+    const global = run(scratchHome(), ['--claude-dir', claudeDirWith({ env: { DISABLE_TELEMETRY: '1' } })]);
+    expect(global.settings.privacyEnvMissing).toContain('DISABLE_TELEMETRY');
+  });
+
+  test('trafficKill names each settings file that still sets the retired traffic kill', () => {
+    const kill = { env: { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '0' } };
+    expect(fresh.trafficKill).toEqual({ home: [], user: false });
+    expect(run(scratchHome({ settings: kill, local: kill })).settings.trafficKill).toEqual({
+      home: ['settings.json', 'settings.local.json'],
+      user: false
+    });
+    const fromUser = run(scratchHome({ local: kill }), ['--claude-dir', claudeDirWith(kill)]);
+    expect(fromUser.settings.trafficKill).toEqual({ home: ['settings.local.json'], user: true });
+  });
 });
 
 describe('home-baseline identity', () => {
-  const withBaseline = (content: string, dir = LEGACY_RUNTIME_DIR): { home: string; file: string } => {
+  const withBaseline = (content: string, dir = '.state'): { home: string; file: string } => {
     const home = scratchHome();
     mkdirSync(join(home, dir));
     const file = join(home, dir, 'version.json');
@@ -351,6 +389,12 @@ describe('home-baseline identity', () => {
     expect(readFileSync(file, 'utf-8')).toBe(before);
   });
 
+  test('stamps an empty plugin record instead of reporting it as another plugin', () => {
+    const { home, file } = withBaseline(JSON.stringify({ ...BASELINE, plugin: '' }));
+    expect(run(home, ['--write']).identity).toEqual({ state: 'stamped' });
+    expect(JSON.parse(readFileSync(file, 'utf-8')).plugin).toBe(`${PLUGIN_NAME}`);
+  });
+
   test('replaces a non-string plugin value', () => {
     const { home, file } = withBaseline(JSON.stringify({ ...BASELINE, plugin: 7 }));
     expect(run(home, ['--write']).identity).toEqual({ state: 'stamped' });
@@ -363,7 +407,6 @@ describe('home-baseline identity', () => {
     expect(readFileSync(file, 'utf-8')).toBe('not json');
     const bare = scratchHome();
     expect(run(bare, ['--write']).identity).toEqual({ state: 'no-baseline' });
-    expect(existsSync(join(bare, LEGACY_RUNTIME_DIR, 'version.json'))).toBe(false);
     expect(existsSync(join(bare, '.state', 'version.json'))).toBe(false);
   });
 

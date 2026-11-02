@@ -1,0 +1,91 @@
+<!doctype html>
+<!--
+  A project's attention page shell. attention-render.ts fills the {{TOKEN}} slots with pre-escaped HTML.
+  Hard rule: zero external requests (system fonts, inline SVG only, no JS beyond the shared theme block).
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}}</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='80' font-size='80'>🎯</text></svg>">
+<style>
+:root {
+  --bg: #0d1117;
+  --panel: #161b22;
+  --border: #2b323c;
+  --hairline: rgba(139, 148, 158, 0.18);
+  --text: #c9d1d9;
+  --bright: #e6edf3;
+  --dim: #8b949e;
+  --faint: #5c6570;
+  --accent: #ffd866;
+  --green: #3fb950;
+  --amber: #d29922;
+  --red: #f85149;
+  --cyan: #56d4dd;
+  --serif: 'Iowan Old Style', 'Charter', 'Palatino Linotype', Palatino, 'Book Antiqua', Georgia, serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, 'Cascadia Mono', monospace;
+}
+html[data-theme="light"] {
+  --bg: #faf8f3;
+  --border: #ddd8cc;
+  --text: #2b2a26;
+  --dim: #6b675d;
+  --accent: #9a6700;
+  --green: #1a7f37;
+  --amber: #b45309;
+  --red: #c62828;
+  --cyan: #0b7285;
+}
+* { box-sizing: border-box; }
+html { background: var(--bg); }
+body {
+  margin: 0; min-height: 100vh; color: var(--text);
+  font: 16px/1.5 var(--serif);
+  -webkit-font-smoothing: antialiased;
+  background:
+    radial-gradient(1200px 420px at 50% -120px, color-mix(in srgb, var(--accent) 9%, transparent), transparent 70%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .035 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"),
+    var(--bg);
+}
+a { color: inherit; text-decoration: none; }
+a:hover { color: var(--accent); }
+main { position: relative; max-width: 720px; margin: 0 auto; padding: 56px 28px 80px; }
+
+/* ── masthead ─────────────────────────────────────────────────────── */
+.kicker {
+  font: 600 11px/1 var(--mono); letter-spacing: .22em; text-transform: uppercase; color: var(--accent);
+  display: flex; gap: 14px; align-items: center;
+}
+.kicker::after { content: ''; flex: 1; height: 1px; background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 50%, transparent), transparent); }
+#theme-slot { position: absolute; top: 18px; right: 28px; color: var(--dim); }
+h1 {
+  margin: 18px 0 6px; font: 400 clamp(38px, 7vw, 56px)/1.02 var(--serif); color: var(--bright); letter-spacing: -.015em;
+}
+h1 em { font-style: italic; color: var(--accent); }
+.subline { font: 12px/1.6 var(--mono); color: var(--dim); display: flex; flex-wrap: wrap; gap: 6px 18px; }
+.subline b { color: var(--text); font-weight: 600; }
+
+{{ATTENTION_CSS}}
+.attentionview .lanes { margin-top: 44px; }
+.attentionview footer code { font: 11.5px var(--mono); color: var(--accent); }
+
+footer { margin-top: 56px; padding-top: 18px; border-top: 1px solid var(--hairline); font: 11.5px/1.8 var(--mono); color: var(--faint); }
+</style>
+{{THEME}}
+</head>
+<body>
+<main class="attentionview">
+  <span id="theme-slot"></span>
+  <div class="kicker">Attention · {{SCOPE}}</div>
+  <h1>{{DATE_LONG}}</h1>
+  <div class="subline">{{SUBLINE}}</div>
+  <div class="lanes">
+{{BODY}}
+  </div>
+  <footer>{{FOOTER}}</footer>
+</main>
+{{DATA}}
+</body>
+</html>

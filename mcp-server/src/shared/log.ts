@@ -9,7 +9,7 @@
  *
  * No setStderrOnly() toggle. There is no path that writes to stdout — so the
  * logger is hook-safe by construction. Override the file path via
- * `AGENT_LOG_FILE` (or this agent's `<AGENT>_LOG_FILE`); disable file output
+ * `AGENT_LOG_FILE`; disable file output
  * entirely with `=off`. Its only import is `shared/naming.ts`, which is
  * side-effect-free — never `@/config` or `@/shared/env`, whose import loads the
  * home's secrets. Naming lookups are wrapped: a broken manifest degrades to the
@@ -30,7 +30,7 @@
  *
  * Secrets are scrubbed two ways before serialisation:
  *   - any env value listed in SENSITIVE_KEYS is replaced with [REDACTED]
- *   - any literal Bearer token / JWT pattern is masked
+ *   - any literal Slack token pattern (xox[a-z]-…), Bearer token / JWT pattern is masked
  */
 import { ownDataDir, resolveEnv } from '@/shared/naming';
 import { appendFileSync, existsSync, mkdirSync, renameSync, statSync } from 'node:fs';
@@ -72,8 +72,7 @@ function resolveLogFile(): string | null {
   if (configured) return resolve(configured);
   // Default: <HOME>/<data-dir>/logs/app.log — the same path @/config derives, so
   // the dashboard reads the file the logger writes. AGENT_HOME mirrors the MCP
-  // server's resolution (the env gate canonicalizes it even when a per-agent
-  // override supplied the home); cwd stands in when nothing set it.
+  // server's resolution; cwd stands in when nothing set it.
   //
   // Either way the home must ALREADY carry a HOME_MARKER_FILES state file —
   // the logger never scaffolds anything. The bare data dir is not enough: the
@@ -95,8 +94,13 @@ const SENSITIVE_KEYS = [
   'PERPLEXITY_API_KEY',
   'SERPAPI_KEY',
   'OPENPAGERANK_API_KEY',
+  'PYLON_API_TOKEN',
+  'SUPPORTCANDY_APP_PASSWORD',
   'GOOGLE_OAUTH_CLIENT_SECRET'
 ] as const;
+
+/** Secrets with a per-owner or per-connection suffix (`GITHUB_TOKEN_<OWNER>`, `PYLON_API_TOKEN_<NAME>`), whose names aren't known ahead. */
+const SENSITIVE_KEY_RE = /^(GITHUB_TOKEN|PYLON_API_TOKEN|SUPPORTCANDY_APP_PASSWORD)(_|$)/;
 
 // ── Rotation helpers ──────────────────────────────────────────────────
 
@@ -122,6 +126,7 @@ function rotateIfNeeded(logFile: string): void {
 // ── Scrubber ──────────────────────────────────────────────────────────
 
 const TOKEN_PATTERNS: RegExp[] = [
+  /xox[abeprs]-[A-Za-z0-9-]+/g, // Slack tokens (xoxp, xoxb, xoxe-…)
   /\bBearer\s+[A-Za-z0-9._-]+/gi, // Authorization: Bearer <token>
   /eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, // JWTs
   /\b[a-z][a-z0-9+.-]*:\/\/[^\s/@]+:[^\s/@]+@\S+/gi // connection strings: scheme://user:pass@host
@@ -129,7 +134,7 @@ const TOKEN_PATTERNS: RegExp[] = [
 
 function scrub(str: string): string {
   let out = str;
-  for (const key of SENSITIVE_KEYS) {
+  for (const key of [...SENSITIVE_KEYS, ...Object.keys(process.env).filter((name) => SENSITIVE_KEY_RE.test(name))]) {
     const value = process.env[key];
     if (value && value.length >= 8) out = out.split(value).join('[REDACTED]');
   }
@@ -155,7 +160,7 @@ function serializeMeta(meta: unknown): string {
 
 // ── Emit ──────────────────────────────────────────────────────────────
 
-// Resolved per write, never cached: the 0.7.0 upgrade moves the data dir under a running server.
+// Resolved per write, never cached: the home a process resolves can change under it (a test, a CLI pin).
 function writeToFile(line: string): void {
   const logFile = resolveLogFile();
   if (logFile === null) return;
@@ -235,5 +240,7 @@ export const log = {
   knowledge: createLogger('📚 knowledge'),
   tasks: createLogger('📋 tasks'),
   session: createLogger('🪝 session'),
-  tools: createLogger('🔧 tools')
+  tools: createLogger('🔧 tools'),
+  pylon: createLogger('🎫 pylon'),
+  slack: createLogger('💬 slack')
 };

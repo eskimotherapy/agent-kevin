@@ -1,4 +1,4 @@
-import { LEGACY_RUNTIME_DIR, RUNTIME_DIR, agentKeyName, ownDataDir, resolveEnv } from '@/shared/naming';
+import { RUNTIME_DIR, ownDataDir, resolveEnv } from '@/shared/naming';
 import { expandTilde } from '@/shared/paths';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve, sep } from 'node:path';
@@ -31,8 +31,8 @@ import { dirname, resolve, sep } from 'node:path';
  */
 
 /**
- * Resolve the agent HOME: the per-agent override (e.g. `KEVIN_HOME`) or shared
- * `AGENT_HOME` when set, else the nearest ancestor of cwd (cwd included)
+ * Resolve the agent HOME: `AGENT_HOME` when set, else the nearest ancestor of
+ * cwd (cwd included)
  * carrying this agent's data dir (`ownDataDir`, created at init), else
  * the same walk from the host's project dir. A bare cwd fallback anchors to
  * wherever the process happened to launch; for a session launched inside a code
@@ -109,9 +109,7 @@ const secretsEnvFile = (): string | null => {
   return dataDir ? resolve(dataDir, 'secrets', '.env') : null;
 };
 
-// Both names, so a store the upgrade hasn't moved yet (or a stray legacy copy) stays out of reach.
-const gatedSecretsDirs = (): string[] =>
-  [RUNTIME_DIR, LEGACY_RUNTIME_DIR].map((name) => resolve(agentHomePath(), name, 'secrets'));
+const gatedSecretsDir = (): string => resolve(agentHomePath(), RUNTIME_DIR, 'secrets');
 
 /**
  * Minimal dotenv parser — private. Handing a raw env-file parser (or raw secret
@@ -159,7 +157,8 @@ function parseDotenv(raw: string): Record<string, string> {
 export function readEnvFile(path: string): Record<string, string> {
   const resolved = resolve(path);
   try {
-    if (gatedSecretsDirs().some((gated) => resolved === gated || resolved.startsWith(gated + sep))) {
+    const gated = gatedSecretsDir();
+    if (resolved === gated || resolved.startsWith(gated + sep)) {
       return {};
     }
   } catch {
@@ -219,8 +218,7 @@ loadSecretsEnv();
 
 /**
  * Read one environment value through the gate. Trimmed, or `undefined` when
- * unset/blank. An `AGENT_*` key's per-agent override (e.g. `KEVIN_*`) wins
- * over the shared name.
+ * unset/blank.
  */
 export const env = (key: string): string | undefined => {
   loadSecretsEnv();
@@ -240,33 +238,49 @@ export interface DbConnection {
 
 const DB_ENV_PREFIX = 'AGENT_DB_';
 
-/**
- * Every DB connection configured in `secrets/.env` — the shared
- * `AGENT_DB_<NAME>` spelling and this agent's own (`KEVIN_DB_<NAME>`) — name
- * lowercased. When both spellings define one name, the per-agent one wins.
- */
+/** Every DB connection configured in `secrets/.env` as `AGENT_DB_<NAME>`, name lowercased. */
 export const dbConnections = (): DbConnection[] => {
   loadSecretsEnv();
-  const byName = new Map<string, string>();
-  for (const dbPrefix of new Set([DB_ENV_PREFIX, agentKeyName('DB_')])) {
-    Object.keys(process.env)
-      .filter((key) => key.startsWith(dbPrefix) && key.length > dbPrefix.length && process.env[key]?.trim())
-      .forEach((envKey) => byName.set(envKey.slice(dbPrefix.length).toLowerCase(), envKey));
-  }
-  return [...byName.entries()]
-    .map(([name, envKey]) => ({ name, envKey }))
+  return Object.keys(process.env)
+    .filter((key) => key.startsWith(DB_ENV_PREFIX) && key.length > DB_ENV_PREFIX.length && process.env[key]?.trim())
+    .map((envKey) => ({ name: envKey.slice(DB_ENV_PREFIX.length).toLowerCase(), envKey }))
     .sort((first, second) => first.name.localeCompare(second.name));
 };
 
-/**
- * Resolve a free-form connection name to its configured env key — this agent's
- * spelling (`KEVIN_DB_<NAME>`) when set, else the shared `AGENT_DB_<NAME>`.
- */
-export const dbEnvKeyFor = (name: string): string => {
+/** The env key a free-form connection name resolves to: `AGENT_DB_<NAME>`. */
+export const dbEnvKeyFor = (name: string): string => `${DB_ENV_PREFIX}${name.toUpperCase().replace(/[^A-Z0-9]/g, '_')}`;
+
+/** The env key a named connection of `prefix` lives under: `<PREFIX>_<NAME>`, normalised like `AGENT_DB_<NAME>`. */
+export const suffixedKey = (prefix: string, name: string): string => `${prefix}_${name.toUpperCase().replace(/[^A-Z0-9]/g, '_')}`;
+
+/** Every named connection of `prefix` that holds a value (`<PREFIX>_<NAME>`), name lowercased, sorted. */
+export const namedKeys = (prefix: string): { name: string; envKey: string }[] => {
   loadSecretsEnv();
-  const suffix = `DB_${name.toUpperCase().replace(/[^A-Z0-9]/g, '_')}`;
-  const overrideKey = agentKeyName(suffix);
-  return process.env[overrideKey]?.trim() ? overrideKey : `AGENT_${suffix}`;
+  const start = `${prefix}_`;
+  return Object.keys(process.env)
+    .filter((key) => key.startsWith(start) && key.length > start.length && process.env[key]?.trim())
+    .map((envKey) => ({ name: envKey.slice(start.length).toLowerCase(), envKey }))
+    .sort((first, second) => first.name.localeCompare(second.name));
+};
+
+/** The catch-all GitHub token, used for any owner without a key of its own. */
+export const GITHUB_TOKEN_KEY = 'GITHUB_TOKEN';
+
+const GITHUB_OWNER_PREFIX = `${GITHUB_TOKEN_KEY}_`;
+
+/** True for `GITHUB_TOKEN` and every per-owner `GITHUB_TOKEN_<OWNER>` key. */
+export const isGitHubTokenKey = (key: string): boolean => key === GITHUB_TOKEN_KEY || key.startsWith(GITHUB_OWNER_PREFIX);
+
+/** The env key an owner's token lives under: `GITHUB_TOKEN_<OWNER>`. Logins are letters, digits and single hyphens, so owners never collide. */
+export const githubTokenKeyFor = (owner: string): string =>
+  `${GITHUB_OWNER_PREFIX}${owner.toUpperCase().replace(/[^A-Z0-9]/g, '_')}`;
+
+/** Names of the per-owner GitHub token keys that hold a value, sorted. */
+export const githubTokenKeys = (): string[] => {
+  loadSecretsEnv();
+  return Object.keys(process.env)
+    .filter((key) => key.startsWith(GITHUB_OWNER_PREFIX) && process.env[key]?.trim())
+    .sort();
 };
 
 /**

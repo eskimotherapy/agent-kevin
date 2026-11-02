@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { homeRelativeLeak } from './bash-guard';
+import { homeRelativeLeak, shellGuard } from './bash-guard';
 
 const root = mkdtempSync(join(tmpdir(), 'bash-guard-'));
 const home = join(root, 'Agents', 'Scout');
@@ -56,6 +56,23 @@ describe('homeRelativeLeak', () => {
     expect(homeRelativeLeak('git add . && git commit -m "projects/ done"', repo, home)).toBeUndefined();
   });
 
+  test('only the paths a command writes count, not its text or what it reads', () => {
+    expect(homeRelativeLeak(`grep -rln "reports/reviews|plans" src 2>/dev/null`, repo, home)).toBeUndefined();
+    expect(homeRelativeLeak(`printf '%s' "reports/plans/a.md" > "$L"`, repo, home)).toBeUndefined();
+    expect(homeRelativeLeak("sed -i '' 's/reports/the/' notes.md", repo, home)).toBeUndefined();
+    expect(homeRelativeLeak('cp projects/a.md /tmp/b.md', repo, home)).toBeUndefined();
+    expect(homeRelativeLeak('cp notes.md projects/a.md', repo, home)).toBe('projects/a.md');
+    expect(homeRelativeLeak('make 2> reports/build.log', repo, home)).toBe('reports/build.log');
+    expect(homeRelativeLeak('echo hi >| knowledge/x.md', repo, home)).toBe('knowledge/x.md');
+  });
+
+  test("a quoted '>' is an argument, and a subshell's cd stays in the subshell", () => {
+    expect(homeRelativeLeak("grep -c '>' reports/a.md", repo, home)).toBeUndefined();
+    expect(homeRelativeLeak(`(cd ${repo} && true); echo hi > projects/a.md`, home, home)).toBeUndefined();
+    expect(homeRelativeLeak(`echo $(cd ${repo}) > projects/a.md`, home, home)).toBeUndefined();
+    expect(homeRelativeLeak(`(cd ${repo}; echo hi > projects/a.md)`, home, home)).toBe('projects/a.md');
+  });
+
   test('allows the same writes from the home or a directory inside it', () => {
     expect(homeRelativeLeak('mkdir -p projects/blog-dev/posts', home, home)).toBeUndefined();
     expect(homeRelativeLeak('echo x > knowledge/index.md', join(home, 'projects'), home)).toBeUndefined();
@@ -77,5 +94,156 @@ describe('homeRelativeLeak', () => {
   test('ignores words that merely contain a tree name', () => {
     expect(homeRelativeLeak('mkdir reports-archive', repo, home)).toBeUndefined();
     expect(homeRelativeLeak('echo x > myprojects/a.md', repo, home)).toBeUndefined();
+  });
+});
+
+const claude = (command: string, cwd = home): string | undefined => shellGuard(command, cwd, home, 'claude');
+
+describe('shellGuard: directory drift', () => {
+  test('refuses a top-level cd that leaves the session outside the home', () => {
+    expect(claude(`cd ${repo} && git status`)).toContain(`working directory at ${repo}`);
+    expect(claude(`cd ${repo}; ls`)).toContain('carries over');
+    expect(claude(`pushd ${repo}`)).toContain('Blocked');
+    expect(claude(`{ cd ${repo}; }`)).toContain('Blocked');
+    expect(claude('cd')).toContain('Blocked');
+  });
+
+  test('lets a computed target through, and catches it on the next command if it left the home', () => {
+    expect(claude('cd "$HOME_DIR" && ls')).toBeUndefined();
+    expect(claude('cd - && ls')).toBeUndefined();
+    expect(claude('popd')).toBeUndefined();
+    expect(claude('make', repo)).toContain('because an earlier cd moved it');
+  });
+
+  test('refuses any command while the session has already drifted, until it returns', () => {
+    expect(claude('git status', repo)).toContain(`working directory is ${repo}`);
+    expect(claude(`cd ${home}`, repo)).toBeUndefined();
+    expect(claude(`cd ${home} && git status`, repo)).toBeUndefined();
+  });
+
+  test('allows a cd that does not outlive the command', () => {
+    expect(claude(`git -C ${repo} status`)).toBeUndefined();
+    expect(claude(`(cd ${repo} && make)`)).toBeUndefined();
+    expect(claude(`ROOT=$(cd ${repo} && pwd) && echo "$ROOT"`)).toBeUndefined();
+    expect(claude(`cd ${repo} && make && cd ${home}`)).toBeUndefined();
+    expect(claude('cd projects && ls')).toBeUndefined();
+    expect(claude(`echo "cd ${repo}"`)).toBeUndefined();
+    expect(claude(`cat > notes.md <<'EOF'\ncd ${repo}\nEOF`)).toBeUndefined();
+  });
+
+  test('a folder inside the home whose name starts with .. is still inside', () => {
+    expect(claude('cd ..cache && ls')).toBeUndefined();
+  });
+
+  test('prints a quoted cd back to the home', () => {
+    expect(claude('git status', repo)).toContain(`Run cd "${home}" first`);
+  });
+
+  test('expands $HOME like ~, and treats ~user as computed', () => {
+    expect(claude('cd $HOME && ls')).toContain('Blocked');
+    expect(claude('cd ${HOME}/x')).toContain('Blocked');
+    expect(claude('cd ~root')).toBeUndefined();
+    expect(claude("cd '$HOME'")).toBeUndefined();
+  });
+
+  test('reads a symlinked spelling of the home as the home', () => {
+    const linked = join(root, 'linked-home');
+    symlinkSync(home, linked);
+    expect(shellGuard('git status', join(linked, 'projects'), home, 'claude')).toBeUndefined();
+    expect(shellGuard('git status', home, linked, 'claude')).toBeUndefined();
+  });
+
+  test('is skipped for a session launched outside the home, which a pinned home still reaches', () => {
+    expect(shellGuard('git status', repo, home, 'claude', { launch: repo })).toBeUndefined();
+    expect(shellGuard(`cd ${root}`, repo, home, 'claude', { launch: repo })).toBeUndefined();
+    expect(shellGuard('git status', repo, home, 'claude', { launch: home })).toContain('earlier cd');
+  });
+
+  test('is skipped under Codex, which starts every command in the workspace', () => {
+    expect(shellGuard(`cd ${repo} && git status`, home, home, 'codex')).toBeUndefined();
+  });
+});
+
+describe('shellGuard: shared temp dir', () => {
+  test('refuses finding scratch by pattern', () => {
+    expect(claude('ls -d /tmp/claude-501/mmd-* | head -1')).toContain('by pattern');
+    expect(claude('bun run /tmp/claude-501/jsdom-*/check.ts')).toContain('by pattern');
+    expect(claude('W=$(ls -td "$TMPDIR"/radar-* | head -1)')).toContain('by pattern');
+    expect(claude('rm -rf /private/tmp/claude-501/demo-?')).toContain('by pattern');
+  });
+
+  test('allows a pattern inside one known folder, and looking at the temp dir itself', () => {
+    expect(claude('ls /tmp/claude-501/mirror-Eq5mgg/0003-*')).toBeUndefined();
+    expect(claude('ls -d /private/tmp/claude-501/bundled-skills/*/*/types/claude-code.d.ts')).toBeUndefined();
+    expect(claude('echo "TMPDIR=$TMPDIR"; ls -ld "$TMPDIR"')).toBeUndefined();
+  });
+
+  test('refuses a hand-picked $TMPDIR name, whatever the command does with it', () => {
+    expect(claude('echo x > "$TMPDIR/orig-$$"')).toContain('hand-picked name');
+    expect(claude('cat $TMPDIR/prompt.md')).toContain('hand-picked name');
+    expect(claude('mkdir -p "${TMPDIR}/pull-7d/out"')).toContain('hand-picked name');
+    expect(claude('bun x.ts --out="${TMPDIR:-/tmp}/report.json"')).toContain('hand-picked name');
+  });
+
+  test('allows mktemp and the path it printed', () => {
+    expect(claude('T=$(mktemp "$TMPDIR/note-XXXXXX") && echo x > "$T" && git commit -F "$T"')).toBeUndefined();
+    expect(claude('W=$(mktemp -d "${TMPDIR}/run-XXXXXX") && mkdir -p "$W/pages"')).toBeUndefined();
+    expect(claude('cat /tmp/claude-501/run-tKyadL/pages/good.html')).toBeUndefined();
+    expect(claude(`find "$W" -name '*.png'`)).toBeUndefined();
+    expect(claude("grep -rn 'tmp/*' src")).toBeUndefined();
+  });
+
+  test('a $TMPDIR in single quotes is text, not a path', () => {
+    expect(claude("grep -rn '$TMPDIR/prompt.md' templates/")).toBeUndefined();
+    expect(claude("ls '$TMPDIR/mmd-*'")).toBeUndefined();
+    expect(claude('cat \\$TMPDIR/prompt.md')).toBeUndefined();
+    expect(claude('cat "$TMPDIR/prompt.md"')).toContain('hand-picked name');
+  });
+
+  test('only TMPDIR itself is the temp dir', () => {
+    expect(claude('cat ${TMPDIRX}/prompt.md')).toBeUndefined();
+  });
+
+  test('a pattern after a --flag= is still a pattern', () => {
+    expect(claude('bun x.ts --out=$TMPDIR/run-*')).toContain('by pattern');
+  });
+
+  test('applies under Codex too', () => {
+    expect(shellGuard('ls -d /tmp/x-* | head -1', home, home, 'codex')).toContain('by pattern');
+  });
+});
+
+describe('shellGuard on native Windows', () => {
+  const winHome = 'C:\\Users\\acme\\Documents\\Agents\\Scout';
+  const winRepo = 'C:\\Users\\acme\\Developer\\shop';
+  const onWindows = (command: string, cwd = winHome, host: 'claude' | 'codex' = 'claude'): string | undefined =>
+    shellGuard(command, cwd, winHome, host, { platform: 'win32' });
+
+  test('reads Git Bash and Cygwin drive paths as the drive they name', () => {
+    expect(onWindows('cd /c/Users/acme/Developer/shop && git status')).toContain('Blocked');
+    expect(onWindows('cd /cygdrive/c/Users/acme/Developer/shop')).toContain('Blocked');
+    expect(onWindows('cd /c/Users/acme/Documents/Agents/Scout', winRepo)).toBeUndefined();
+    expect(onWindows('cd /c/Users/acme/Documents/Agents/Scout/projects && ls')).toBeUndefined();
+  });
+
+  test('takes drive-letter paths with either slash, in any case', () => {
+    expect(onWindows('cd "C:\\Users\\acme\\Developer\\shop"')).toContain('Blocked');
+    expect(onWindows("cd 'c:/users/acme/documents/agents/scout'", winRepo)).toBeUndefined();
+  });
+
+  test('a cwd the host reports in Git Bash form is still the home', () => {
+    expect(onWindows('git status', '/c/Users/acme/Documents/Agents/Scout')).toBeUndefined();
+    expect(onWindows('git status', '/c/Users/acme/Developer/shop')).toContain('because an earlier cd moved it');
+  });
+
+  test('a subshell cd and the temp-dir rules work the same in Git Bash', () => {
+    expect(onWindows('(cd /c/Users/acme/Developer/shop && make)')).toBeUndefined();
+    expect(onWindows('ls -d /tmp/mmd-* | head -1')).toContain('by pattern');
+  });
+
+  test("leaves Codex's PowerShell commands alone", () => {
+    expect(onWindows('Set-Location C:\\Users\\acme\\Developer\\shop; git status', winHome, 'codex')).toBeUndefined();
+    expect(onWindows('Get-ChildItem /tmp/mmd-* | Select-Object -First 1', winHome, 'codex')).toBeUndefined();
+    expect(onWindows('Write-Output "line`nnext"', winHome, 'codex')).toBeUndefined();
   });
 });

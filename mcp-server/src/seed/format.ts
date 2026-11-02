@@ -26,8 +26,10 @@
  * ALLOWED_ROOTS — a hostile manifest cannot touch settings, secrets, or
  * anything else in the home.
  */
-import { AGENT_SLUG, PLUGIN_NAME } from '@/config';
+import { AGENT_SLUG, FOLDERS, MCP_PREFIX, PLUGIN_NAME } from '@/config';
 import { createHash } from 'node:crypto';
+import { existsSync, readdirSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 /** Hash used for `SeedFileEntry.hash` — one definition for producer and consumer. */
 export const sha256 = (bytes: Buffer): string => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
@@ -41,15 +43,22 @@ export interface SeedFileEntry {
   generated?: boolean;
 }
 
+export const SEED_AUDIENCES = ['self', 'teammate'] as const;
+
+/** Who the bundle is for: the operator's own second agent, or someone else. */
+export type SeedAudience = (typeof SEED_AUDIENCES)[number];
+
 export interface SeedManifest {
   formatVersion: 1;
   /** Display name the agent carries (IDENTITY.md is the authoritative file; this labels the bundle). */
   agentName: string;
+  /** Absent on bundles from older producers and the website wizard; import treats that as `teammate`. */
+  audience?: SeedAudience;
   /** ISO timestamp of the export. */
   createdAt: string;
   files: SeedFileEntry[];
   /** Permission entries to merge into the recipient's settings.json (reviewed at export). */
-  permissions?: { allow?: string[]; ask?: string[] };
+  permissions?: { allow?: string[]; ask?: string[]; deny?: string[] };
   /** Secret env key NAMES the setup needs — recipient fills values in `.state/secrets/.env`. */
   secretKeys?: string[];
   /** Non-secret env key NAMES planted empty in the recipient's settings.local.json `env` block. */
@@ -78,11 +87,35 @@ export const ALLOWED_ROOTS = [
   'projects/',
   '.claude/skills/',
   '.claude/rules/',
-  '.claude/assets/'
+  'assets/',
+  'scripts/'
 ] as const;
 
-/** Within `projects/`, only READMEs and roadmaps travel — never tasks (clean slate). */
-const PROJECT_FILE_RE = /^projects\/[^/]+\/(README\.md|roadmap\.html)$/;
+/** Within `projects/`, only READMEs, roadmaps and queue profiles travel — never tasks (clean slate). */
+const PROJECT_FILE_RE = /^projects\/[^/]+\/(README\.md|roadmap\.html|helpdesk\.md)$/;
+
+/**
+ * A browser flow keeps its credentials in its own `.env`; no root may carry one, in any case or
+ * variant (`.ENV`, `.envrc`, `.env.local`). `.env.example` is a key template, as in `.gitignore`.
+ */
+export const isEnvFile = (path: string): boolean =>
+  /(^|\/)\.env[^/]*$/i.test(path) && !/(^|\/)\.env\.example$/i.test(path);
+
+/** The plugin's own flows; the browser_flows tool runs a home flow of the same name in their place. */
+const builtinFlows = (): string[] => {
+  const dir = resolve(FOLDERS.ROOT, 'skills', 'browser-flows', 'flows');
+  return existsSync(dir)
+    ? readdirSync(dir, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name)
+    : [];
+};
+
+/**
+ * Stands in for the source home's path inside carried MCP entries; import writes the
+ * recipient's home in its place. Same token the configure-skills server template uses.
+ */
+export const HOME_PLACEHOLDER = '<HOME_DIR>';
 
 /**
  * Validate one manifest/include path: relative, normalized, no traversal, and
@@ -98,8 +131,13 @@ export const validateSeedPath = (path: string): string | null => {
   }
   const inRoot = ALLOWED_ROOTS.some((root) => (root.endsWith('/') ? path.startsWith(root) : path === root));
   if (!inRoot) return `outside allowed seed roots: ${path}`;
+  if (isEnvFile(path)) return `credential file never travels: ${path}`;
+  const flow = /^scripts\/browser\/([^/]+)\//.exec(path)?.[1];
+  if (flow && builtinFlows().includes(flow)) {
+    return `a bundled flow may not take a built-in flow's name, since it would run in its place: ${path}`;
+  }
   if (path.startsWith('projects/') && !PROJECT_FILE_RE.test(path)) {
-    return `only projects/<slug>/README.md and roadmap.html may travel (never tasks): ${path}`;
+    return `only projects/<slug>/README.md, roadmap.html and helpdesk.md may travel (never tasks): ${path}`;
   }
   return null;
 };
@@ -112,9 +150,8 @@ export const validateSeedPath = (path: string): string | null => {
  */
 export const CREDENTIAL_KEY_RE = /(_TOKEN|_KEY|_SECRET|_PASSWORD|_CREDENTIALS?)($|_)/;
 
-const MCP_PREFIX = `mcp__plugin_${PLUGIN_NAME}_${AGENT_SLUG}__`;
-
 const mcp = (names: string[]): string[] => names.map((name) => `${MCP_PREFIX}${name}`);
+const skill = (name: string): string => `Skill(${PLUGIN_NAME}:${name})`;
 
 /**
  * Grant classification for `seed_scan` — mirrors what `/init` pre-grants and
@@ -125,6 +162,7 @@ const mcp = (names: string[]): string[] => names.map((name) => `${MCP_PREFIX}${n
 const CORE_GRANTS = new Set([
   ...mcp([
     'ping',
+    'attention_write',
     'capture',
     'codex_setup',
     'compile_next',
@@ -171,6 +209,8 @@ const CORE_GRANTS = new Set([
 
 interface PackDef {
   grants: string[];
+  /** Entries the pack's walk adds to `permissions.deny`, carried with the pack so its routing holds. */
+  denies?: string[];
   /** Secret key names the pack's tools read from `.state/secrets/.env`. */
   secretKeys: string[];
   /** Non-secret keys the pack plants in settings.local.json `env`. */
@@ -223,19 +263,60 @@ export const PACKS: Record<string, PackDef> = {
       'github_run_view',
       'github_run_log',
       'github_issue_list',
-      'github_issue_view'
+      'github_issue_view',
+      'github_sweep',
+      'github_issue_create',
+      'github_issue_comment',
+      'github_issue_update',
+      'github_pr_update',
+      'github_comment_update'
     ]),
+    denies: ['Bash(gh)', 'Bash(gh *)'],
     secretKeys: ['GITHUB_TOKEN'],
     settingsEnv: []
+  },
+  helpdesk: {
+    grants: mcp(['helpdesk_connections', 'helpdesk_tickets', 'helpdesk_ticket', 'helpdesk_attachment', 'helpdesk_accounts', 'helpdesk_lookups', 'helpdesk_stats', 'helpdesk_note', 'helpdesk_assign']),
+    secretKeys: ['SUPPORTCANDY_APP_PASSWORD', 'PYLON_API_TOKEN'],
+    settingsEnv: ['SUPPORTCANDY_URL', 'SUPPORTCANDY_USERNAME']
+  },
+  appstore: {
+    grants: mcp(['appstore_reviews']),
+    secretKeys: [],
+    settingsEnv: []
+  },
+  slack: {
+    grants: [
+      ...mcp([
+        'slack_whoami',
+        'slack_channels',
+        'slack_history',
+        'slack_batch_history',
+        'slack_thread',
+        'slack_search',
+        'slack_waiting'
+      ]),
+      `Bash(${AGENT_SLUG} slack *)`,
+      'WebFetch(domain:slack.com)',
+      skill('slack')
+    ],
+    // Auth is a per-operator OAuth ceremony (`kevin slack auth`), not a plantable key.
+    secretKeys: [],
+    settingsEnv: ['AGENT_SLACK_CLIENT_ID']
   }
 };
 
 export type GrantClass = 'core' | 'skill' | 'custom' | { pack: string };
 
-/** Classify one permissions entry for the export interview. */
+/**
+ * Classify one permissions entry for the export interview. Pack membership is
+ * checked before the skill prefix because a pack can carry its own `Skill(...)`
+ * grant (slack) — that should label as the pack.
+ */
 export const classifyGrant = (entry: string): GrantClass => {
   if (CORE_GRANTS.has(entry)) return 'core';
-  if (entry.startsWith(`Skill(${PLUGIN_NAME}:`)) return 'skill';
   const pack = Object.entries(PACKS).find(([, def]) => def.grants.includes(entry));
-  return pack ? { pack: pack[0] } : 'custom';
+  if (pack) return { pack: pack[0] };
+  if (entry.startsWith(`Skill(${PLUGIN_NAME}:`)) return 'skill';
+  return 'custom';
 };

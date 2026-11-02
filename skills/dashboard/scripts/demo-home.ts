@@ -19,7 +19,6 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { agentKeyName } from '../../../mcp-server/src/shared/naming';
 
 const args = process.argv.slice(2);
 const flag = (name: string): string | undefined =>
@@ -717,9 +716,9 @@ Weekly active workspaces 1,840 to 2,100
 `
 );
 
-// The last queue pull and a dated roadmap, so Today opens on a real focus view.
+// The last queue pull and a dated roadmap, so Today opens on a real attention view.
 write(
-  '.state/focus/queue.json',
+  '.state/attention/queue.json',
   `${JSON.stringify(
     {
       fetchedAt: minutesAgo(35).toISOString(),
@@ -883,24 +882,22 @@ const reports: DemoReport[] = [
   {
     when: minutesAgo(33),
     category: 'radar',
-    slug: 'where-am-i',
-    title: 'Where am I: 3 sessions across 24h',
-    skill: 'focus',
+    slug: 'checkpoints',
+    title: 'Checkpoints: 3 sessions across 24h',
+    skill: 'attention',
     status: 'clean',
     emoji: '🟢',
     body: `> Launch-week prep across three threads: billing reconciliation, the load-test harness, and SOC 2 evidence.
-
-|   | # | Session | Last |
-|---|---|---------|------|
-| 🚧 | 1 | Billing reconciliation walk | *15m* · exporter bug filed |
-| ✅ | 2 | Load-test target | *yesterday* · 5x locked |
-| ✅ | 3 | SOC 2 evidence sprint | *2 days* · 3 of 5 reviews |
 
 ## 🟢 In motion (last hour)
 
 **1. Billing reconciliation walk** · *15m ago*
 
-Week-1 dual-write numbers reviewed; the exporter's timezone rounding explains all 41 mismatches, filed as pf-099.
+✓ Week-1 dual-write numbers reviewed (41 mismatches counted)
+✓ Exporter's timezone rounding explains all 41 (filed as pf-099)
+
+▶ Waiting on the exporter fix
+▷ next: rerun the week-1 comparison once pf-099 lands
 
 ↳ \`claude --resume ${SESSION.recon}\`
 
@@ -908,13 +905,20 @@ Week-1 dual-write numbers reviewed; the exporter's timezone rounding explains al
 
 **2. Load-test target** · *yesterday*
 
-Settled 5x over 10x; staging booked for Thursday.
+✓ Settled 5x over 10x (agreed in the thread)
+✓ Staging booked for Thursday (calendar invite sent)
+
+▷ next: run the load test on Thursday
 
 ↳ \`claude --resume ${SESSION.loadTest}\`
 
 **3. SOC 2 evidence sprint** · *2 days ago*
 
-Access reviews 3 of 5 done; the Okta checklist is drafted.
+✓ Access reviews 3 of 5 done (signed off)
+✓ Okta checklist drafted (assumed)
+
+▶ Access reviews 4 and 5
+▷ next: chase the two remaining reviewers
 
 ↳ \`claude --resume ${SESSION.soc2}\`
 
@@ -1027,7 +1031,7 @@ write('.claude/rules/mobile.md', rule(['apps/mobile/**'], '# Mobile Rules\n\n- P
 writeAt(
   FAKE_HOME,
   '.claude/settings.json',
-  `${JSON.stringify({ env: { [agentKeyName('HOME')]: '~/agent-acme', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' }, enabledPlugins: { 'skill-creator@claude-plugins-official': true, 'typescript-lsp@claude-plugins-official': true } }, null, 2)}\n`
+  `${JSON.stringify({ env: { AGENT_HOME: '~/agent-acme', DISABLE_TELEMETRY: '1' }, enabledPlugins: { 'skill-creator@claude-plugins-official': true, 'typescript-lsp@claude-plugins-official': true } }, null, 2)}\n`
 );
 
 // A host shim so the version check passes, and a git history so the brain shows commits.
@@ -1049,7 +1053,7 @@ const render = spawnSync(process.execPath, [join(REPO, 'bin', AGENT), 'dashboard
     HOME: FAKE_HOME,
     TMPDIR: process.env.TMPDIR ?? tmpdir(),
     AGENT_TIMEZONE: TZ,
-    [agentKeyName('HOME')]: HOME_DIR,
+    AGENT_HOME: HOME_DIR,
     AGENT_LOG_FILE: 'off'
   }
 });

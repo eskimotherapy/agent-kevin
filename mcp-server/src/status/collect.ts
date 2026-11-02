@@ -30,7 +30,7 @@ import { type ChangelogEntry, getUpgradeStatus, parseChangelog, type UpgradeStat
 import { readCadence } from '@/shared/cadence';
 import { nowISO, nowTime, todayDate } from '@/shared/date';
 import { agentDisplayName } from '@/shared/agent-name';
-import { agentKeyName } from '@/shared/naming';
+import { legacyEnvPrefix } from '@/shared/naming';
 import { routerPlaybooks } from '@/shared/playbooks';
 import { env } from '@/shared/env';
 import {
@@ -38,9 +38,12 @@ import {
   composeMetaRows,
   conversationTextFromLines,
   extractSessionRefs,
+  radarSummary,
+  RESUME_LINE,
   type RadarTaskRef
 } from './radar-refs';
 import { sanitizeHtml } from '@/shared/sanitize-html';
+import { readText } from '@/shared/text';
 import type { TaskFile } from '@/shared/types';
 import { discoverProjects, scanAllTasks, scanArchivedTasks, scanMalformedTasks } from '@/tasks/scan';
 import { resolveTasks } from '@/tasks/resolve';
@@ -49,8 +52,9 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { MOD_FEATURES, type ModFeature } from '../../../mods/shared/catalog';
-import { collectFocusView } from './focus';
-import type { FocusView } from './focus-data';
+import { collectAttentionView } from './attention';
+import type { AttentionView } from './attention-data';
+import { livePins, projectHues, projectPinLinks, surfaceFiles, type PinLink } from './surfaces';
 
 export interface SettingsLayer {
   label: string;
@@ -308,8 +312,10 @@ export interface ProjectLoad {
   description: string;
   /** HOME-relative path to the project's own roadmap.html; '' when it has none. */
   roadmap: string;
-  /** HOME-relative path to the project's own focus.html; '' when it has none. */
-  focus: string;
+  /** HOME-relative path to the project's own attention.html; '' when it has none. */
+  attention: string;
+  /** The live pins in the README's `## Pinned` section. */
+  pins: PinLink[];
 }
 
 export interface TaskRef {
@@ -322,6 +328,10 @@ export interface TaskRef {
   updated: string;
   dependsOn: string[];
   blockedBy: string;
+  /**
+   * URL of the GitHub issue the task was handed off to, '' when none.
+   */
+  issue: string;
   /** Thread entry count — the comment counter (all entries, including
    *  automated status-change markers). */
   comments: number;
@@ -384,9 +394,13 @@ export interface StatusSnapshot {
   /** URL template for opening markdown files, `{path}` = encoded abs path.
    *  Configurable via the MARKDOWN_URL env var (settings.local.json `env`). */
   markdownUrl: string;
-  /** Convention-discovered standalone pages: the HOME-root roadmap.html and
-   *  focus.html, then each project's dashboard.html. Empty renders nothing. */
+  /** Hues set in project READMEs (`hue:`), keyed by project; a project without one hashes its name. */
+  projectHues: Record<string, number>;
+  /** Convention-discovered standalone pages: the HOME-root roadmap.html, then
+   *  each project's dashboard.html. Empty renders nothing. */
   surfaces: SurfaceLink[];
+  /** Reports listed in reports/pinned.md, in file order; missing files drop out. */
+  pinned: SurfaceLink[];
   skills: { count: number; details: SkillInfo[] };
   mcp: { toolCount: number; toolDetails: ToolInfo[] };
   /** Goals blocks from projects/TASKS.md (lines, markdown stripped). */
@@ -483,8 +497,8 @@ export interface StatusSnapshot {
   reports: ReportRef[];
   reportsTotal: number;
   radarLatest: RadarLatest | null;
-  /** The home focus view: the dashboard's Today tab, and the focus-data block it embeds. */
-  focus: FocusView;
+  /** The home attention view: the dashboard's Today tab, and the attention-data block it embeds. */
+  attention: AttentionView;
   /** Parsed CHANGELOG.md entries (newest first) for the System → Changelog tab. */
   changelog: ChangelogEntry[];
   health: Health;
@@ -492,7 +506,7 @@ export interface StatusSnapshot {
 
 const MARKDOWN_RE = /\.md$/;
 const SECRET_KEY_RE = new RegExp(
-  `(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CRED|PRIVATE|OAUTH|SESSION|DB_URL|DB_URI|DATABASE|DSN|CONN|MCP_DB|${agentKeyName('DB')}|AGENT_DB)`,
+  `(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CRED|PRIVATE|OAUTH|SESSION|DB_URL|DB_URI|DATABASE|DSN|CONN|MCP_DB|${legacyEnvPrefix()}DB|AGENT_DB)`,
   'i'
 );
 /** A connection string with embedded credentials — `scheme://user:pass@host`.
@@ -549,7 +563,7 @@ const firstSentence = (text: string, max = 160): string => {
  *  (`description: >` followed by indented lines). */
 const skillMeta = (skillDir: string): { description: string; auto: boolean; playbooks: string[] } => {
   try {
-    const raw = readFileSync(resolve(skillDir, 'SKILL.md'), 'utf-8');
+    const raw = readText(resolve(skillDir, 'SKILL.md'));
     const auto = !/^disable-model-invocation:\s*true/m.test(raw);
     const playbooks = routerPlaybooks(raw);
     const lines = raw.split('\n');
@@ -674,7 +688,7 @@ const treeBytes = (dir: string): number => {
 /** Non-empty lines under a `## Heading` (prefix match, or a pattern over the whole line), until the next `##`. */
 const sectionLines = (file: string, heading: string | RegExp): string[] => {
   try {
-    const lines = readFileSync(file, 'utf-8').split('\n');
+    const lines = readText(file).split('\n');
     const isHeading = (line: string): boolean =>
       typeof heading === 'string' ? line.trim().startsWith(`## ${heading}`) : heading.test(line.trim());
     const start = lines.findIndex(isHeading);
@@ -797,6 +811,7 @@ const toRef = (task: TaskFile): TaskRef => ({
   updated: task.frontmatter.updated,
   dependsOn: task.frontmatter.depends_on,
   blockedBy: task.frontmatter.blocked_by,
+  issue: task.frontmatter.issue,
   comments: task.thread.length,
   path: relative(FOLDERS.HOME, task.filePath)
 });
@@ -806,9 +821,9 @@ const OPEN_STATUSES = new Set(['open', 'active', 'blocked']);
 /** First plain paragraph of a project README (frontmatter skipped). */
 const projectDescription = (project: string): string => firstParagraph(resolve(FOLDERS.PROJECTS, project, 'README.md'));
 
-/** Same convention as the HOME-root north star and focus page, one level down: a project's
- *  own roadmap.html or focus.html sits at its root and links from its card. '' when absent. */
-const projectPage = (project: string, file: 'roadmap.html' | 'focus.html'): string => {
+/** Same convention as the HOME-root north star and attention page, one level down: a project's
+ *  own roadmap.html or attention.html sits at its root and links from its card. '' when absent. */
+const projectPage = (project: string, file: 'roadmap.html' | 'attention.html'): string => {
   const path = resolve(FOLDERS.PROJECTS, project, file);
   return existsSync(path) ? relative(FOLDERS.HOME, path) : '';
 };
@@ -834,7 +849,8 @@ const collectTasks = (): StatusSnapshot['tasks'] => {
     updatedAt: '',
     description: '',
     roadmap: '',
-    focus: ''
+    attention: '',
+    pins: []
   });
 
   // Seed every discovered project so those with no live tasks still render as
@@ -860,7 +876,8 @@ const collectTasks = (): StatusSnapshot['tasks'] => {
         load.done + countDir(resolve(FOLDERS.PROJECTS, load.project, 'tasks', 'archive'), (n) => MARKDOWN_RE.test(n)),
       description: projectDescription(load.project),
       roadmap: projectPage(load.project, 'roadmap.html'),
-      focus: projectPage(load.project, 'focus.html')
+      attention: projectPage(load.project, 'attention.html'),
+      pins: projectPinLinks(load.project)
     }))
     // Most recently touched project first (by latest live-task `updated:`),
     // then by open-task count, then alphabetically. Quiet projects (no live
@@ -908,14 +925,13 @@ const classifyImport = (label: string): ContextGroup => {
 };
 
 const collectContext = async (): Promise<StatusSnapshot['context']> => {
-  // The file carrying the @-import chain: the bridge on the 0.4.0 layout, else the
-  // pre-migration manual. Imports resolve relative to the importing file, so labels are
-  // re-expressed HOME-relative for display (`../SOUL.md` → `SOUL.md`).
-  const source = [FILES.CLAUDE, FILES.CLAUDE_ROOT, FILES.CLAUDE_LOCAL].find((path) => existsSync(path));
+  // The bridge carries the @-import chain. Imports resolve relative to the importing file, so
+  // labels are re-expressed HOME-relative for display (`../SOUL.md` → `SOUL.md`).
+  const source = existsSync(FILES.CLAUDE) ? FILES.CLAUDE : undefined;
   let labels: string[] = [];
   try {
     labels = source
-      ? readFileSync(source, 'utf-8')
+      ? readText(source)
           .split('\n')
           .map((line) => line.match(/^@(\S+)/)?.[1])
           .filter((value): value is string => Boolean(value))
@@ -998,7 +1014,7 @@ const collectRulesFrom = (dir: string, level: RuleEntry['level']): RuleEntry[] =
         return {
           name: name.replace(MARKDOWN_RE, ''),
           level,
-          paths: parseRulePaths(readFileSync(path, 'utf-8')),
+          paths: parseRulePaths(readText(path)),
           bytes: safeBytes(path),
           path: level === 'project' ? relative(FOLDERS.HOME, path) : path
         };
@@ -1066,9 +1082,7 @@ const collectSettings = (): StatusSnapshot['settings'] => {
 
   // Always surface AGENT_HOME so its meaning is discoverable even when unset
   // (it then falls back to the launch cwd). Empty value renders as "not set".
-  // Skipped when a home is already configured under this agent's own spelling.
-  const homeKey = agentKeyName('HOME');
-  if (!redactedEnv.some((entry) => entry.key === 'AGENT_HOME' || entry.key === homeKey)) {
+  if (!redactedEnv.some((entry) => entry.key === 'AGENT_HOME')) {
     redactedEnv.unshift({ key: 'AGENT_HOME', value: '', scope: 'user' });
   }
 
@@ -1153,7 +1167,7 @@ const collectLogs = (): StatusSnapshot['logs'] => {
 export const boldField = (file: string, label: string): string => {
   try {
     return (
-      readFileSync(file, 'utf-8')
+      readText(file)
         .match(new RegExp(`\\*\\*${label}:\\*\\*[ \\t]*(.+)$`, 'm'))?.[1]
         ?.trim() ?? ''
     );
@@ -1162,10 +1176,16 @@ export const boldField = (file: string, label: string): string => {
   }
 };
 
+/**
+ * The operator's GitHub login from USER.md: the field's first word, so a note after it is ignored.
+ */
+export const operatorGithubLogin = (): string =>
+  boldField(FILES.USER, 'GitHub login').replace(/[`*@]/g, '').split(/\s+/)[0] ?? '';
+
 /** First markdown image path in a file, kept only if it exists under HOME. */
 const firstImage = (file: string): string => {
   try {
-    const path = readFileSync(file, 'utf-8').match(/!\[[^\]]*\]\(([^)]+)\)/)?.[1] ?? '';
+    const path = readText(file).match(/!\[[^\]]*\]\(([^)]+)\)/)?.[1] ?? '';
     return path && existsSync(resolve(FOLDERS.HOME, path)) ? path : '';
   } catch {
     return '';
@@ -1185,7 +1205,7 @@ const wikiIndexDescriptions = (prefix: string): Map<string, string> => {
   const map = new Map<string, string>();
   try {
     const re = new RegExp(`^- \\[\\[${prefix}/([^\\]]+)\\]\\]\\s*—\\s*(.+)$`, 'gm');
-    for (const match of readFileSync(FILES.KNOWLEDGE, 'utf-8').matchAll(re)) {
+    for (const match of readText(FILES.KNOWLEDGE).matchAll(re)) {
       map.set(match[1], stripMarkdown(match[2]));
     }
   } catch {
@@ -1217,7 +1237,7 @@ const PROFILE_SECTION_LINES = 12;
 /** Every `## Section` of a markdown file as stripped text lines. */
 const mdSections = (file: string): ProfileSection[] => {
   try {
-    const lines = readFileSync(file, 'utf-8').split('\n');
+    const lines = readText(file).split('\n');
     const sections: ProfileSection[] = [];
     let current: ProfileSection | null = null;
     for (const line of lines) {
@@ -1438,7 +1458,7 @@ const collectLint = (): LintReport => {
 const collectCli = (): CliSection[] => {
   let content = '';
   try {
-    content = readFileSync(resolve(FOLDERS.ROOT, 'bin', AGENT_SLUG), 'utf-8');
+    content = readText(resolve(FOLDERS.ROOT, 'bin', AGENT_SLUG));
   } catch {
     return [];
   }
@@ -1514,7 +1534,7 @@ const collectRuntime = (): StatusSnapshot['runtime'] => {
   };
 };
 
-const REPORT_CATEGORIES = ['briefings', 'plans', 'radar', 'api', 'reviews'] as const;
+const REPORT_CATEGORIES = ['briefings', 'plans', 'radar', 'api', 'reviews', 'helpdesk', 'slack'] as const;
 const REPORT_FRONTMATTER_RE = /^---\n([\s\S]*?)\n---\n?/;
 
 /** Category segment from an href like `reports/plans/2026-…md` → `plans`. */
@@ -1549,7 +1569,7 @@ const collectReports = (): ReportRef[] => {
 
   try {
     let day = '';
-    for (const line of readFileSync(FILES.REPORTS_INDEX, 'utf-8').split('\n')) {
+    for (const line of readText(FILES.REPORTS_INDEX).split('\n')) {
       const heading = line.match(/^## (\d{4}-\d{2}-\d{2})/);
       if (heading) {
         day = heading[1];
@@ -1583,7 +1603,7 @@ const collectReports = (): ReportRef[] => {
       const full = resolve(dir, fileName);
       let body = '';
       try {
-        body = readFileSync(full, 'utf-8');
+        body = readText(full);
       } catch {
         continue;
       }
@@ -1662,7 +1682,7 @@ const collectRadarLatest = async (reports: ReportRef[]): Promise<RadarLatest | n
   if (!ref) return null;
   let body = '';
   try {
-    body = readFileSync(resolve(FOLDERS.HOME, ref.href), 'utf-8');
+    body = readText(resolve(FOLDERS.HOME, ref.href));
   } catch {
     return null;
   }
@@ -1678,7 +1698,7 @@ const collectRadarLatest = async (reports: ReportRef[]): Promise<RadarLatest | n
       return '';
     });
   if (!raw) return null;
-  // The digest writes title / summary / resume on consecutive lines separated
+  // A report can write a card's title / body / resume on consecutive lines separated
   // by single newlines, which markdown collapses into one run-on paragraph.
   // Force a blank line after each "**N. …**" title line and before each "↳"
   // resume line so they render as distinct blocks. Idempotent: the negative
@@ -1712,7 +1732,8 @@ const collectRadarLatest = async (reports: ReportRef[]): Promise<RadarLatest | n
   // subsection, set apart from the summary. Done post-marked so the box is a
   // block sibling (a <div> can't live inside the <p> marked emits) and a single
   // pass — no double-wrapping.
-  const rendered = (await marked.parse(normalized)).replace(
+  // `breaks` keeps each checklist line on its own line instead of one run-on paragraph.
+  const rendered = (await marked.parse(normalized, { breaks: true })).replace(
     /<p>↳\s*<code>claude --resume ([0-9a-fA-F-]+)<\/code><\/p>/g,
     (_full, sessionId: string) => composeMetaBox(metaFor(sessionId), `claude --resume ${sessionId}`)
   );
@@ -1745,7 +1766,7 @@ const collectRadarLatest = async (reports: ReportRef[]): Promise<RadarLatest | n
 const wrapRadarSessions = (html: string): string =>
   html.replace(/(<p><strong>\d+\.[\s\S]*?)(?=<p><strong>\d+\.|<h2|$)/g, '<div class="radar-session" data-row>$1</div>');
 
-/** Pull the digest's per-session blocks (`**N. Title** · *time ago*`, a summary,
+/** Pull the report's per-session cards (`**N. Title** · *time ago*`, the session's checklist,
  *  then a `↳ claude --resume …` line) into structured rows for the Today feed. */
 const parseRadarSessions = (raw: string): RadarSession[] => {
   const sessions: RadarSession[] = [];
@@ -1753,16 +1774,11 @@ const parseRadarSessions = (raw: string): RadarSession[] => {
     /\*\*\d+\.\s*([\s\S]*?)\*\*\s*·\s*\*([^*]+)\*([\s\S]*?)(?=\n\*\*\d+\.\s|\n##\s|$)/g
   )) {
     const body = block[3];
-    const resume = body.match(/↳\s*`?(claude --resume[^\n`]+)`?/)?.[1]?.trim() ?? '';
+    const resume = body.match(RESUME_LINE)?.[1]?.trim() ?? '';
     sessions.push({
       title: stripMarkdown(block[1].trim()),
       timeAgo: block[2].trim(),
-      summary: stripMarkdown(
-        body
-          .replace(/↳\s*`?claude --resume[^\n`]+`?/g, '')
-          .replace(/\s+/g, ' ')
-          .trim()
-      ),
+      summary: stripMarkdown(radarSummary(body)),
       resume,
       meta: ''
     });
@@ -1830,39 +1846,26 @@ const computeHealth = (snap: Omit<StatusSnapshot, 'health'>): Health => {
   };
 };
 
-export const titleize = (slug: string): string =>
-  slug
-    .split('-')
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join(' ');
-
-/** One surface when the file is there, none when it isn't. appTab links go
- *  through the opener app, which needs an absolute path; in-frame ones are
- *  HOME-relative. */
-const surfaceAt = (absPath: string, entry: Omit<SurfaceLink, 'href'>): SurfaceLink[] =>
-  existsSync(absPath) ? [{ ...entry, href: entry.appTab ? absPath : relative(FOLDERS.HOME, absPath) }] : [];
+/** appTab links go through the opener app, which needs an absolute path;
+ *  in-frame ones are HOME-relative. */
+const surfaceAt = (absPath: string, entry: Omit<SurfaceLink, 'href'>): SurfaceLink => ({
+  ...entry,
+  href: entry.appTab ? absPath : relative(FOLDERS.HOME, absPath)
+});
 
 /** Surfaces are discovered by convention, never configured: the HOME-root
  *  roadmap.html (the north star, opened as a new tab) leads, then every
- *  project's dashboard.html. A project's own roadmap or focus page is
+ *  project's dashboard.html. A project's own roadmap or attention page is
  *  deliberately absent — it belongs on that project's card, not in a sidebar
  *  that grows a row per project. */
-const collectSurfaces = (): SurfaceLink[] => {
-  const northStar = surfaceAt(FILES.ROADMAP, { title: 'Roadmap', icon: '🧭', appTab: true });
-  const projects: SurfaceLink[] = !existsSync(FOLDERS.PROJECTS)
-    ? []
-    : readdirSync(FOLDERS.PROJECTS, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory())
-        .flatMap((entry) =>
-          surfaceAt(resolve(FOLDERS.PROJECTS, entry.name, 'dashboard.html'), {
-            title: titleize(entry.name),
-            icon: '📊',
-            appTab: false
-          })
-        )
-        .sort((a, b) => a.title.localeCompare(b.title));
-  return [...northStar, ...projects];
-};
+const collectSurfaces = (): SurfaceLink[] =>
+  surfaceFiles().map(({ kind, title, path }) =>
+    surfaceAt(path, kind === 'roadmap' ? { title, icon: '🗺️', appTab: true } : { title, icon: '📊', appTab: false })
+  );
+
+/** The pins in reports/pinned.md whose file is there; a broken one is the brain audit's to flag. */
+const collectPinned = (): SurfaceLink[] =>
+  livePins().map((pin) => surfaceAt(pin.path, { title: pin.title, icon: pin.icon ?? '📌', appTab: true }));
 
 const MAX_REPORTS = 60;
 
@@ -1874,7 +1877,9 @@ export const collectStatus = async (): Promise<StatusSnapshot> => {
     persona: collectPersona(),
     operator: collectOperatorInfo(knowledge.facets),
     markdownUrl: collectMarkdownUrl(),
+    projectHues: projectHues(),
     surfaces: collectSurfaces(),
+    pinned: collectPinned(),
     skills: collectSkills(),
     mcp: await collectMcp(),
     goals: collectGoals(),
@@ -1898,7 +1903,7 @@ export const collectStatus = async (): Promise<StatusSnapshot> => {
     reports: allReports.slice(0, MAX_REPORTS),
     reportsTotal: allReports.length,
     radarLatest: await collectRadarLatest(allReports),
-    focus: collectFocusView(''),
+    attention: collectAttentionView(''),
     changelog: parseChangelog()
   };
   return { ...base, health: computeHealth(base) };

@@ -3,9 +3,9 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { FILES, FOLDERS } from "../../../mcp-server/src/config";
 import { todayDate } from "../../../mcp-server/src/shared/date";
-import { agentKeyName, dataDirOf } from "../../../mcp-server/src/shared/naming";
+import { dataDirOf } from "../../../mcp-server/src/shared/naming";
 import { agentHomePath, isAgentHome } from "../../../mcp-server/src/shared/env";
-import { RETIRED_CADENCE_KEYS } from "../../../mcp-server/src/shared/retired-skills";
+import { routinesDue } from "../../helpdesk/scripts/profiles";
 import { loadEntities, pendingCloses } from "../../tax/scripts/calendar";
 import { type ReviewWatermark, selfReviewDue } from "./self-review-due";
 
@@ -19,7 +19,7 @@ import { type ReviewWatermark, selfReviewDue } from "./self-review-due";
 
 const home = agentHomePath();
 if (!isAgentHome(home)) {
-  console.error(`not an agent home: ${home} — set ${agentKeyName("HOME")}`);
+  console.error(`not an agent home: ${home} — set AGENT_HOME`);
   process.exit(1);
 }
 
@@ -32,12 +32,7 @@ const readJson = <T>(path: string): T | null => {
 };
 
 const dataDir = dataDirOf(home);
-const stamps = readJson<Record<string, string>>(join(dataDir, "cadence.json")) ?? {};
-// A home that hasn't run the 0.6.1 upgrade still holds the old keys; the later stamp wins either way.
-const cadence = Object.entries(RETIRED_CADENCE_KEYS).reduce<Record<string, string>>((acc, [old, key]) => {
-  const latest = [acc[key], stamps[old]].filter((value): value is string => typeof value === "string").sort().at(-1);
-  return latest ? { ...acc, [key]: latest } : acc;
-}, stamps);
+const cadence = readJson<Record<string, string>>(join(dataDir, "cadence.json")) ?? {};
 const selfReview = readJson<ReviewWatermark>(join(dataDir, "review.json")) ?? {};
 
 const now = new Date();
@@ -113,5 +108,8 @@ if (existsSync(join(taxDir, "entities"))) {
     due.push({ invoke: "tax", label: `Fix the tax profile: ${error instanceof Error ? error.message : String(error)}`, lastRun: null });
   }
 }
+
+// Each routine a queue profile schedules; its newest report is the watermark.
+due.push(...routinesDue(FOLDERS.PROJECTS, join(FOLDERS.REPORTS, "helpdesk"), todayDate()));
 
 console.log(JSON.stringify(due));

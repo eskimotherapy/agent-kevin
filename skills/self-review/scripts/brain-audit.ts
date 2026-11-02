@@ -1,29 +1,31 @@
 #!/usr/bin/env bun
 /**
  * The brain pass's decay inventory: stale and dormant tasks, dormant projects, memory-index lines
- * worth a question, archived decisions no pass has settled, stale articles, and old captures.
+ * worth a question, archived decisions no pass has settled, stale articles, broken pins and stale
+ * surfaces, and old captures.
  * Every bucket is a date comparison or a count; the interview judges, this only detects. Read-only.
  *
  * Usage: brain-audit.ts [--home <dir>] [--today YYYY-MM-DD]   (else the agent's home variable, else the cwd)
  */
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { basename, join, relative, resolve, sep } from 'node:path';
-import { agentKeyName } from '../../../mcp-server/src/shared/naming';
+import { readTextIfExists } from '../../../mcp-server/src/shared/text';
 
 const args = process.argv.slice(2);
 const flag = (name: string): string | undefined => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
 const homeFlag = flag('--home');
-// The config module resolves the home from the agent's own variable, so --home is exported first.
+// The config module resolves the home from AGENT_HOME, so --home is exported first.
 if (homeFlag) {
-  process.env[agentKeyName('HOME')] = resolve(homeFlag);
+  process.env.AGENT_HOME = resolve(homeFlag);
 }
 // Read-only means no log file either: a scanner warning would otherwise write into the home.
-process.env[agentKeyName('LOG_FILE')] = 'off';
+process.env.AGENT_LOG_FILE = 'off';
 const { FOLDERS } = await import('../../../mcp-server/src/config');
 const { agentHomePath, isAgentHome } = await import('../../../mcp-server/src/shared/env');
 const { daysBetween, todayDate } = await import('../../../mcp-server/src/shared/date');
 const { hashBuffer, splitFrontmatter } = await import('../../../mcp-server/src/knowledge/utils');
 const { discoverProjects, scanAllTasks, scanArchivedTasks } = await import('../../../mcp-server/src/tasks/scan');
+const { projectPins, readPins, surfaceFiles } = await import('../../../mcp-server/src/status/surfaces');
 
 if (!isAgentHome(agentHomePath())) {
   console.error(`not an agent home: ${agentHomePath()}`);
@@ -43,7 +45,6 @@ const TASK_ID = /\b[a-z]{2}-\d{3}\b/g;
 
 const isDate = (value: string): boolean => /^\d{4}-\d{2}-\d{2}$/.test(value);
 const age = (date: string): number | null => (isDate(date) ? daysBetween(date, TODAY) : null);
-const read = (path: string): string => (existsSync(path) ? readFileSync(path, 'utf-8').replace(/\r\n/g, '\n') : '');
 // Forward slashes on every OS: these paths become `asked` keys and must not change with the host.
 const homeRelative = (path: string): string => relative(FOLDERS.HOME, path).split(sep).join('/');
 const hash = (text: string): string => hashBuffer(text.trim().replace(/\s+/g, ' '));
@@ -59,7 +60,7 @@ interface Watermark {
 }
 const watermark: Watermark = (() => {
   try {
-    return JSON.parse(read(join(FOLDERS.DATA, 'review.json')) || '{}') as Watermark;
+    return JSON.parse(readTextIfExists(join(FOLDERS.DATA, 'review.json')) || '{}') as Watermark;
   } catch {
     return {};
   }
@@ -91,7 +92,7 @@ const windowDays = sessionDays.filter((day) => (age(day) ?? Infinity) <= SESSION
 const wordsByDay = windowDays.map((day) => ({
   day,
   words: new Set(
-    userTurns(read(join(FOLDERS.SESSIONS, `${day}.md`)))
+    userTurns(readTextIfExists(join(FOLDERS.SESSIONS, `${day}.md`)))
       .toLowerCase()
       .match(/[\w-]+/g) ?? []
   )
@@ -174,7 +175,7 @@ const dormantProjects = discoverProjects()
 
 // Memory index: every line of the sections loaded into each session, strongest signal first. A line
 // with no task reference is still a candidate; verification decides whether it gets asked.
-const memoryIndex = read(join(FOLDERS.MEMORY, 'index.md'));
+const memoryIndex = readTextIfExists(join(FOLDERS.MEMORY, 'index.md'));
 const section = (name: string): string[] =>
   (memoryIndex.split(/^## /m).find((part) => part.startsWith(`${name}\n`)) ?? '')
     .split('\n')
@@ -207,7 +208,7 @@ const archiveDir = join(FOLDERS.MEMORY, 'archive');
 const archivedDecisions = (existsSync(archiveDir) ? readdirSync(archiveDir) : [])
   .filter((name) => /^decisions-\d{4}-\d{2}\.md$/.test(name))
   .flatMap((name) =>
-    read(join(archiveDir, name))
+    readTextIfExists(join(archiveDir, name))
       .split('\n')
       .map((line) => ({
         key: `decision:${hash(line)}`,
@@ -231,7 +232,7 @@ const staleArticles = articleDirs
       : []
   )
   .map((path) => {
-    const content = read(path);
+    const content = readTextIfExists(path);
     const updated = splitFrontmatter(content).frontmatter.match(/^updated:\s*['"]?(\d{4}-\d{2}-\d{2})/m)?.[1] ?? '';
     const slug = basename(path, '.md');
     return {
@@ -290,6 +291,40 @@ const captures = [...new Set(oldCaptures.map((capture) => capture.modified.slice
   })
   .filter((group) => !keptQuiet(group.key));
 
+// What the operator keeps in view: the roadmap, project dashboards, and pins in reports/pinned.md or a
+// project README. A broken pin silently drops off the dashboard, so it is always reported. The rest go
+// stale by mtime: pinned filenames are dated slugs no operator turn names.
+const pins = [...readPins(), ...discoverProjects().flatMap(projectPins)];
+const brokenPins = pins
+  .filter((pin) => !pin.exists)
+  .map((pin) => ({
+    key: `pin:${homeRelative(pin.source)}#${pin.href}`,
+    title: pin.title,
+    href: pin.href,
+    pinnedIn: homeRelative(pin.source)
+  }));
+const surfaces = surfaceFiles();
+// A pin to the roadmap or a dashboard is asked about once, under that kind: the kind says how to refresh it.
+// A file pinned in two places is asked about once, under its first pin.
+const surfacePaths = new Set(surfaces.map((surface) => surface.path));
+const staleSurfaces = [
+  ...surfaces,
+  ...pins
+    .filter((pin, index) => pins.findIndex((other) => other.path === pin.path) === index)
+    .filter((pin) => pin.exists && !surfacePaths.has(pin.path))
+    .map((pin) => ({ kind: 'pin' as const, title: pin.title, path: pin.path, pinnedIn: homeRelative(pin.source) }))
+]
+  .map((surface) => ({ ...surface, modified: todayDate(statSync(surface.path).mtime) }))
+  .filter((surface) => (age(surface.modified) ?? 0) >= DORMANT_DAYS)
+  .map(({ path, ...surface }) => ({
+    key: `surface:${homeRelative(path)}`,
+    ...surface,
+    path: homeRelative(path),
+    hash: hash(readTextIfExists(path))
+  }))
+  .filter((row) => !keptQuiet(row.key, row.hash))
+  .toSorted((left, right) => left.modified.localeCompare(right.modified));
+
 const memory = {
   threads: memoryLines('Active Threads'),
   pending: memoryLines('Pending'),
@@ -311,6 +346,7 @@ const audit = {
   memory,
   decisions: archivedDecisions,
   articles: staleArticles,
+  surfaces: { broken: brokenPins, stale: staleSurfaces },
   storage: { captures },
   counts: {
     staleTasks: staleTasks.length,
@@ -323,6 +359,8 @@ const audit = {
       openQuestions.length,
     decisions: archivedDecisions.length,
     staleArticles: staleArticles.length,
+    brokenPins: brokenPins.length,
+    staleSurfaces: staleSurfaces.length,
     oldCaptureFiles: captures.reduce((sum, group) => sum + group.files.length + group.folders.length, 0),
     oldestWaiting
   }

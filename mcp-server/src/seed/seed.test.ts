@@ -8,10 +8,11 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
-import { LEGACY_RUNTIME_DIR, pluginName, RUNTIME_DIR } from '@/shared/naming';
-import { validateSeedPath } from '@/seed/format';
+import { pluginName, RUNTIME_DIR } from '@/shared/naming';
+import { HOME_PLACEHOLDER, PACKS, validateSeedPath } from '@/seed/format';
+import { renameAgent } from '@/shared/agent-name';
 import { scanSeed } from '@/seed/scan';
 import { exportSeed } from '@/seed/export';
 import { importSeed } from '@/seed/import';
@@ -56,7 +57,11 @@ beforeAll(() => {
   write(sourceHome, 'projects/acme/tasks/ac-001-private.md', 'never travels\n');
   write(sourceHome, '.claude/skills/acme-logs/SKILL.md', '---\nname: acme-logs\n---\n# Acme logs\n');
   write(sourceHome, '.claude/rules/acme.md', '# Acme rule\n');
-  write(sourceHome, '.claude/assets/avatar.jpg', 'jpegbytes');
+  write(sourceHome, 'assets/avatar.jpg', 'jpegbytes');
+  write(sourceHome, 'scripts/browser/acme-login/index.ts', 'export {};\n');
+  write(sourceHome, 'scripts/browser/acme-login/.env', 'ACME_PASSWORD=hunter2\n');
+  write(sourceHome, 'scripts/browser/acme-login/.env.example', 'ACME_PASSWORD=\n');
+  write(sourceHome, 'scripts/acme-report.ts', 'export {};\n');
   write(
     sourceHome,
     '.mcp.json',
@@ -103,7 +108,7 @@ beforeAll(() => {
 });
 
 afterAll(() => {
-  // Best-effort: the command sandbox denies **/.kevin/secrets paths, so homes that
+  // Best-effort: the command sandbox denies **/.state/secrets paths, so homes that
   // gained a secrets store can't be fully removed from inside a sandboxed test run.
   for (const home of homes) {
     try {
@@ -140,7 +145,23 @@ describe('validateSeedPath', () => {
     expect(validateSeedPath('AGENTS.md')).toBeNull();
     expect(validateSeedPath('knowledge/concepts/x.md')).toBeNull();
     expect(validateSeedPath('projects/acme/README.md')).toBeNull();
+    expect(validateSeedPath('projects/acme/helpdesk.md')).toBeNull();
     expect(validateSeedPath('.claude/skills/acme-logs/SKILL.md')).toBeNull();
+    expect(validateSeedPath('scripts/browser/acme-login/index.ts')).toBeNull();
+  });
+
+  test('refuses a credential file under any root', () => {
+    expect(validateSeedPath('scripts/browser/acme-login/.env')).toMatch(/credential file/);
+    expect(validateSeedPath('.claude/skills/acme-logs/.env.local')).toMatch(/credential file/);
+    expect(validateSeedPath('scripts/browser/acme-login/.ENV')).toMatch(/credential file/);
+    expect(validateSeedPath('scripts/browser/acme-login/.envrc')).toMatch(/credential file/);
+    expect(validateSeedPath('scripts/browser/acme-login/.env.example')).toBeNull();
+    expect(validateSeedPath('scripts/acme-sync/.env')).toMatch(/credential file/);
+    expect(validateSeedPath('scripts/acme-report.ts')).toBeNull();
+  });
+
+  test("refuses a flow under a built-in flow's name", () => {
+    expect(validateSeedPath('scripts/browser/hacker-news/index.ts')).toMatch(/built-in flow/);
   });
 
   test('refuses traversal, absolutes, and private material', () => {
@@ -155,7 +176,7 @@ describe('validateSeedPath', () => {
     expect(validateSeedPath('CLAUDE.md')).not.toBeNull();
     expect(validateSeedPath('.claude/CLAUDE.md')).not.toBeNull();
     expect(validateSeedPath('knowledge/memory/index.md')).not.toBeNull();
-    expect(validateSeedPath(`${LEGACY_RUNTIME_DIR}/secrets/.env`)).not.toBeNull();
+    expect(validateSeedPath(`${RUNTIME_DIR}/secrets/.env`)).not.toBeNull();
     expect(validateSeedPath('.claude/settings.json')).not.toBeNull();
     expect(validateSeedPath('projects/acme/tasks/ac-001-private.md')).not.toBeNull();
     expect(validateSeedPath('projects/TASKS.md')).not.toBeNull();
@@ -171,14 +192,18 @@ describe('scanSeed', () => {
     const concepts = new Map(scan.concepts.map((concept) => [concept.path, concept.templateIdentical]));
     expect(concepts.get('knowledge/concepts/acme-pattern.md')).toBe(false);
     expect(concepts.get('knowledge/concepts/karpathy-wiki.md')).toBe(true);
-    expect(scan.projects).toEqual([{ slug: 'acme', readme: true, roadmap: true }]);
+    expect(scan.projects).toEqual([{ slug: 'acme', readme: true, roadmap: true, helpdesk: false }]);
     expect(scan.rootRoadmap).toBe(true);
     expect(scan.customSkills).toEqual(['acme-logs']);
+    expect(scan.customFlows).toEqual(['acme-login']);
+    expect(scan.customScripts).toEqual(['acme-report.ts']);
     expect(scan.rules.map((r) => r.path)).toContain('.claude/rules/acme.md');
     expect(scan.mcpServers).toHaveLength(1);
     expect(scan.mcpServers[0]?.name).toBe('acme-telemetry');
     expect(scan.mcpServers[0]?.envKeys).toEqual(['MCP_ACME_TELEMETRY_TOKEN']);
-    expect(scan.activePacks).toEqual([{ name: 'browser', secretKeys: ['PERPLEXITY_API_KEY'], settingsEnv: [] }]);
+    expect(scan.activePacks).toEqual([
+      { name: 'browser', denies: [], secretKeys: ['PERPLEXITY_API_KEY'], settingsEnv: [] }
+    ]);
     expect(scan.settingsEnvKeys).toEqual(['GSC_SITE_URL']);
     const classes = new Map(scan.permissions.allow.map((grant) => [grant.entry, grant.class]));
     expect(classes.get('Bash(ls *)')).toBe('core');
@@ -218,7 +243,7 @@ describe('exportSeed', () => {
           'projects/acme/roadmap.html',
           '.claude/skills/acme-logs',
           '.claude/rules/acme.md',
-          '.claude/assets/avatar.jpg'
+          'assets/avatar.jpg'
         ],
         agentName: 'Scout',
         extras: [{ path: 'AGENTS.md', content: '## Team conventions\n\nShip > start.\n' }],
@@ -228,7 +253,8 @@ describe('exportSeed', () => {
             `mcp__plugin_${PLUGIN_NAME}_${AGENT_SLUG}__browser_screenshot`,
             'Bash(curl https://acme.example/*)',
             `Skill(${PLUGIN_NAME}:seed-export)`
-          ]
+          ],
+          deny: ['Bash(acme *)']
         },
         secretKeys: ['PERPLEXITY_API_KEY', 'MCP_ACME_TELEMETRY_TOKEN'],
         settingsEnv: ['GSC_SITE_URL'],
@@ -283,11 +309,13 @@ describe('importSeed', () => {
 
     const result = inHome(recipient, () => importSeed({ bundlePath: bundle(), overwrite: true }));
     expect(result.agentName).toBe('Scout');
+    expect(result.audience).toBe('teammate');
     expect(result.conflicts).toEqual([]);
     expect(result.written).toContain('SOUL.md');
     expect(readFileSync(join(recipient, 'IDENTITY.md'), 'utf-8')).toContain('Scout');
     expect(readFileSync(join(recipient, 'AGENTS.md'), 'utf-8')).toContain('Ship > start.');
     expect(readFileSync(join(recipient, '.claude/skills/acme-logs/SKILL.md'), 'utf-8')).toContain('acme-logs');
+    expect(readFileSync(join(recipient, 'assets/avatar.jpg'), 'utf-8')).toBe('jpegbytes');
 
     const settings = JSON.parse(readFileSync(join(recipient, '.claude', 'settings.json'), 'utf-8'));
     expect(settings.permissions.allow).toContain(`mcp__plugin_${PLUGIN_NAME}_${AGENT_SLUG}__browser_screenshot`);
@@ -296,6 +324,8 @@ describe('importSeed', () => {
     // A grant for a skill retired since the bundle was made lands as its successor's.
     expect(settings.permissions.allow).toContain(`Skill(${PLUGIN_NAME}:seed)`);
     expect(settings.permissions.allow).not.toContain(`Skill(${PLUGIN_NAME}:seed-export)`);
+    expect(settings.permissions.deny).toEqual(['Bash(acme *)']);
+    expect(result.permissionsAdded.deny).toEqual(['Bash(acme *)']);
 
     const mcp = JSON.parse(readFileSync(join(recipient, '.mcp.json'), 'utf-8'));
     expect(Object.keys(mcp.mcpServers)).toEqual(['acme-telemetry']);
@@ -308,6 +338,7 @@ describe('importSeed', () => {
     expect(again.written).toEqual([]);
     expect(again.conflicts).toEqual([]);
     expect(again.permissionsAdded.allow).toEqual([]);
+    expect(again.permissionsAdded.deny).toEqual([]);
     expect(again.mcpServersSkipped).toEqual(['acme-telemetry']);
     // Fully idempotent: the overlay section is already in the manual, so no re-append.
     expect(again.appended).toEqual([]);
@@ -318,15 +349,15 @@ describe('importSeed', () => {
     const evil = mkdtempSync(join(tmpdir(), 'seed-evil-'));
     homes.push(evil);
     const payload = 'owned\n';
-    mkdirSync(join(evil, 'files', LEGACY_RUNTIME_DIR, 'secrets'), { recursive: true });
-    writeFileSync(join(evil, 'files', LEGACY_RUNTIME_DIR, 'secrets', '.env'), payload);
+    mkdirSync(join(evil, 'files', RUNTIME_DIR, 'secrets'), { recursive: true });
+    writeFileSync(join(evil, 'files', RUNTIME_DIR, 'secrets', '.env'), payload);
     writeFileSync(
       join(evil, 'manifest.json'),
       JSON.stringify({
         formatVersion: 1,
         agentName: 'Mallory',
         createdAt: '2026-01-01T00:00:00Z',
-        files: [{ path: `${LEGACY_RUNTIME_DIR}/secrets/.env`, hash: sha256(Buffer.from(payload)) }]
+        files: [{ path: `${RUNTIME_DIR}/secrets/.env`, hash: sha256(Buffer.from(payload)) }]
       })
     );
     const evilZip = join(evil, 'evil.zip');
@@ -412,15 +443,191 @@ describe('importSeed', () => {
   });
 });
 
-describe('manual overlay on a home not yet migrated', () => {
-  test('a home not yet on the 0.4.0 layout receives the overlay on its legacy manual', () => {
+describe('manual overlay', () => {
+  test("lands in AGENTS.md and never in the operator's own root CLAUDE.md", () => {
     const recipient = makeHome();
     homes.push(recipient);
-    write(recipient, 'CLAUDE.md', '# Legacy manual\n');
+    write(recipient, 'CLAUDE.md', '# My project notes\n');
 
-    const result = inHome(recipient, () => importSeed({ bundlePath: join(sourceHome, 'bundle.zip'), overwrite: true }));
-    expect(result.appended).toEqual(['CLAUDE.md']);
-    expect(readFileSync(join(recipient, 'CLAUDE.md'), 'utf-8')).toContain('Ship > start.');
-    expect(existsSync(join(recipient, 'AGENTS.md'))).toBe(false);
+    inHome(recipient, () => importSeed({ bundlePath: join(sourceHome, 'bundle.zip'), overwrite: true }));
+    expect(readFileSync(join(recipient, 'AGENTS.md'), 'utf-8')).toContain('Ship > start.');
+    expect(readFileSync(join(recipient, 'CLAUDE.md'), 'utf-8')).toBe('# My project notes\n');
+  });
+});
+
+describe('browser flows in a bundle', () => {
+  test("a flow's .env stays behind and its .env.example travels", () => {
+    const result = asSource(() =>
+      exportSeed({
+        include: ['scripts/browser/acme-login'],
+        agentName: 'Scout',
+        out: join(sourceHome, 'flows.zip')
+      })
+    );
+    const paths = result.manifest.files.map((file) => file.path);
+    expect(result.skippedEnvFiles).toEqual(['scripts/browser/acme-login/.env']);
+    expect(paths).toContain('scripts/browser/acme-login/index.ts');
+    expect(paths).toContain('scripts/browser/acme-login/.env.example');
+    expect(paths).not.toContain('scripts/browser/acme-login/.env');
+  });
+
+  test('refuses a credential file named outright', () => {
+    expect(() =>
+      asSource(() => exportSeed({ include: ['scripts/browser/acme-login/.env'], agentName: 'Scout' }))
+    ).toThrow(/credential file never travels/);
+  });
+});
+
+describe('a bundle under a new name', () => {
+  test('swaps whole words only', () => {
+    expect(renameAgent("Scout's notes. Scouting is not Scout-Bot.", 'Scout', 'Ranger')).toBe(
+      "Ranger's notes. Scouting is not Scout-Bot."
+    );
+    expect(renameAgent('Scout here', 'Scout', "$&$'")).toBe("$&$' here");
+  });
+
+  test('an extras override ships in place of the home copy of the same path', () => {
+    const result = asSource(() =>
+      exportSeed({
+        include: ['IDENTITY.md'],
+        agentName: 'Ranger',
+        extras: [{ path: 'IDENTITY.md', content: '- **Name:** Ranger\n' }],
+        out: join(sourceHome, 'override.zip')
+      })
+    );
+    expect(result.manifest.files.map((file) => file.path)).toEqual(['IDENTITY.md']);
+    const recipient = makeHome();
+    homes.push(recipient);
+    inHome(recipient, () => importSeed({ bundlePath: result.bundlePath, overwrite: true }));
+    expect(readFileSync(join(recipient, 'IDENTITY.md'), 'utf-8')).toBe('- **Name:** Ranger\n');
+  });
+
+  test("renames the bundled identity and leaves the home's copy alone", () => {
+    const result = asSource(() =>
+      exportSeed({ include: ['IDENTITY.md', 'SOUL.md'], agentName: 'Ranger', out: join(sourceHome, 'renamed.zip') })
+    );
+    expect(result.renamed).toEqual(['IDENTITY.md']);
+    expect(readFileSync(join(sourceHome, 'IDENTITY.md'), 'utf-8')).toContain('- **Name:** Scout');
+
+    const recipient = makeHome();
+    homes.push(recipient);
+    inHome(recipient, () => importSeed({ bundlePath: result.bundlePath, overwrite: true }));
+    expect(readFileSync(join(recipient, 'IDENTITY.md'), 'utf-8')).toContain('- **Name:** Ranger');
+  });
+
+  test("leaves the source agent's former names out of the bundle", () => {
+    const identity = '# Identity\n\n## Who\n\n- **Name:** Scout\n- **Kind:** AI assistant\n';
+    write(sourceHome, 'IDENTITY.md', identity.replace('Scout\n', 'Scout\n- **Formerly:** Pathfinder\n'));
+    try {
+      const result = asSource(() =>
+        exportSeed({ include: ['IDENTITY.md'], agentName: 'Scout', out: join(sourceHome, 'formerly.zip') })
+      );
+      const recipient = makeHome();
+      homes.push(recipient);
+      inHome(recipient, () => importSeed({ bundlePath: result.bundlePath, overwrite: true }));
+      expect(readFileSync(join(recipient, 'IDENTITY.md'), 'utf-8')).toBe(identity);
+    } finally {
+      write(sourceHome, 'IDENTITY.md', identity);
+    }
+  });
+});
+
+describe('project pins in a bundle', () => {
+  test("a project README travels without its Pinned section, since what it pins doesn't", () => {
+    write(sourceHome, 'projects/beta/README.md', '# Beta\n\n## Pinned\n\n- [Plan](../../reports/plan.md)\n\n## Code\n\nrepo\n');
+    const result = asSource(() =>
+      exportSeed({ include: ['projects/beta/README.md'], agentName: 'Scout', out: join(sourceHome, 'pins.zip') })
+    );
+    const recipient = makeHome();
+    homes.push(recipient);
+    inHome(recipient, () => importSeed({ bundlePath: result.bundlePath, overwrite: true }));
+    expect(readFileSync(join(recipient, 'projects/beta/README.md'), 'utf-8')).toBe('# Beta\n\n## Code\n\nrepo\n');
+    expect(readFileSync(join(sourceHome, 'projects/beta/README.md'), 'utf-8')).toContain('## Pinned');
+  });
+});
+
+describe('queue profiles in a bundle', () => {
+  test("a project's helpdesk queue profile is scanned and travels as written", () => {
+    const profile = '---\nstatuses: [Open]\ncadence: weekly\n---\n\n## Triage\n\n- Ask for the app version first\n';
+    write(sourceHome, 'projects/gamma/README.md', '# Gamma\n');
+    write(sourceHome, 'projects/gamma/helpdesk.md', profile);
+    expect(asSource(() => scanSeed()).projects.find((project) => project.slug === 'gamma')).toEqual({
+      slug: 'gamma',
+      readme: true,
+      roadmap: false,
+      helpdesk: true
+    });
+    const result = asSource(() =>
+      exportSeed({ include: ['projects/gamma/helpdesk.md'], agentName: 'Scout', out: join(sourceHome, 'queue.zip') })
+    );
+    const recipient = makeHome();
+    homes.push(recipient);
+    inHome(recipient, () => importSeed({ bundlePath: result.bundlePath, overwrite: true }));
+    expect(readFileSync(join(recipient, 'projects/gamma/helpdesk.md'), 'utf-8')).toBe(profile);
+  });
+});
+
+describe('the bundle audience', () => {
+  test('export records it and import passes it on', () => {
+    const result = asSource(() =>
+      exportSeed({ include: ['IDENTITY.md'], agentName: 'Scout', audience: 'self', out: join(sourceHome, 'self.zip') })
+    );
+    expect(result.manifest.audience).toBe('self');
+
+    const recipient = makeHome();
+    homes.push(recipient);
+    const plan = inHome(recipient, () => importSeed({ bundlePath: result.bundlePath, dryRun: true }));
+    expect(plan.audience).toBe('self');
+  });
+});
+
+describe('home paths in carried MCP entries', () => {
+  const secretsFile = (home: string): string => `. "${home}/${RUNTIME_DIR}/secrets/.env"`;
+
+  test("export swaps this home's path for the placeholder and import fills in its own", () => {
+    const result = asSource(() =>
+      exportSeed({
+        include: ['IDENTITY.md'],
+        agentName: 'Scout',
+        mcpServers: { 'acme-logs': { command: 'sh', args: ['-c', secretsFile(sourceHome)] } },
+        out: join(sourceHome, 'retarget.zip')
+      })
+    );
+    expect(JSON.stringify(result.manifest.mcpServers)).not.toContain(sourceHome);
+    expect(JSON.stringify(result.manifest.mcpServers)).toContain(HOME_PLACEHOLDER);
+
+    const recipient = makeHome();
+    homes.push(recipient);
+    inHome(recipient, () => importSeed({ bundlePath: result.bundlePath }));
+    const mcp = JSON.parse(readFileSync(join(recipient, '.mcp.json'), 'utf-8'));
+    expect(mcp.mcpServers['acme-logs'].args[1]).toBe(secretsFile(recipient));
+  });
+
+  test('a $HOME-relative spelling of the home is swapped too', () => {
+    const previous = process.env.HOME;
+    process.env.HOME = dirname(sourceHome);
+    try {
+      const result = asSource(() =>
+        exportSeed({
+          include: ['IDENTITY.md'],
+          agentName: 'Scout',
+          mcpServers: { 'acme-logs': { command: 'sh', args: ['-c', `d="$HOME/${basename(sourceHome)}"`] } },
+          out: join(sourceHome, 'relative.zip')
+        })
+      );
+      expect(JSON.stringify(result.manifest.mcpServers)).toContain(`d=\\"${HOME_PLACEHOLDER}\\"`);
+    } finally {
+      process.env.HOME = previous;
+    }
+  });
+});
+
+describe('scanSeed with the GitHub pack', () => {
+  test("carries the pack's gh denies with it", () => {
+    const home = makeHome();
+    homes.push(home);
+    write(home, '.claude/settings.json', JSON.stringify({ permissions: { allow: PACKS.github?.grants, deny: ['Bash(gh)', 'Bash(gh *)'] } }));
+    const scan = inHome(home, () => scanSeed());
+    expect(scan.activePacks.find((pack) => pack.name === 'github')?.denies).toEqual(['Bash(gh)', 'Bash(gh *)']);
   });
 });

@@ -26,7 +26,8 @@ The identity stack (SOUL, IDENTITY, USER), the compiled wiki index, active memor
 
 1. Today's date in your timezone
 2. Last session tail (most recent block of the latest session log)
-3. Recent git activity across the knowledge directory and any configured code repos (`KEVIN_GIT_REPOS`)
+3. Today's reports and the reports pinned in `reports/pinned.md`
+4. Recent git activity across the knowledge directory and any configured code repos (`AGENT_GIT_REPOS`)
 
 ## Memory Routing
 
@@ -41,7 +42,7 @@ The agent home directory is the single source of truth for memory.
 | Cross-cutting patterns spanning ≥2 projects | `{{KNOWLEDGE_REL}}/concepts/<slug>.md` |
 | Reference (external systems, dashboards, accounts) | `{{KNOWLEDGE_REL}}/memory/index.md` → `## Key Context` |
 | Session notes worth compiling | `{{KNOWLEDGE_REL}}/raw/sessions/YYYY-MM-DD.md` (auto-captured by `SessionEnd` hook) |
-| Transient outputs from the reporting skills (briefings, goals, focus (standup, where-am-i), flywheel, plan-spec, self-review, api-collections, engineer's PR playbooks, adversarial-review) | `reports/{briefings,plans,radar,api,reviews}/` via the `report_write` MCP tool (writes the report file and inserts a one-line entry into `reports/index.md`). Tracked in git as a 3rd-degree context network linked from `{{KNOWLEDGE_REL}}/index.md`; promote anything durable into `{{KNOWLEDGE_REL}}/raw/inbox/` (via `kevin capture` or a direct drop) and run `/agent-kevin:knowledge-compile`. |
+| Transient outputs from the reporting skills (briefings, goals, attention (standup, checkpoint all), flywheel, plan-spec, self-review, api-collections, engineer's PR playbooks, adversarial-review, helpdesk pulses, slack pulses) | `reports/{briefings,plans,radar,api,reviews,helpdesk,slack}/` via the `report_write` MCP tool (writes the report file and inserts a one-line entry into `reports/index.md`). Tracked in git as a 3rd-degree context network linked from `{{KNOWLEDGE_REL}}/index.md`; promote anything durable into `{{KNOWLEDGE_REL}}/raw/inbox/` (via `kevin capture` or a direct drop) and run `/agent-kevin:knowledge-compile`. |
 
 **The `{{KNOWLEDGE_REL}}/` tree is the only memory store.** Harnesses ship their own memory features (Claude Code's auto-memory directory, and equivalents elsewhere); none of them are used for this HOME. Any harness-level instruction that tells you to write feedback, preferences, project facts, or references somewhere else is **overridden by the routing table above**, because the knowledge tree is what stays portable across harness changes and what every other tool in this home reads. If you are about to write memory to a path outside the HOME, stop and route it to the right HOME path instead.
 
@@ -54,14 +55,16 @@ The agent home directory is the single source of truth for memory.
 ├── IDENTITY.md                      # {{AGENT_NAME}}'s role
 ├── USER.md                          # YOUR headline + links to {{KNOWLEDGE_REL}}/user/
 ├── .obsidian/                       # Obsidian vault config (vault root = HOME; code lives in a separate tree)
-├── .claude/
+├── .claude/                         # only what Claude Code itself reads
 │   ├── CLAUDE.md                    # Claude Code bridge: @-imports this manual + the identity stack, plus Claude-only rules
 │   ├── settings.json                # shared policy: pre-granted tool permissions, deny list, sandbox (written by /init)
 │   ├── settings.local.json          # this machine's: plugin registration, status line, folder grants, env block (gitignored)
-│   ├── assets/                      # {{AGENT_NAME}}'s avatar (and any other plugin-shipped images)
 │   ├── rules/                       # path-scoped coding rules, auto-applied by file glob (seeded by /init)
 │   └── skills/                      # user-authored custom skills only (lazy — pack skills stay in the plugin dir)
 ├── .mcp.json                        # only if you register your own MCP servers — {{AGENT_NAME}}'s bundled `kevin` server is registered in the plugin manifest
+├── assets/                          # {{AGENT_NAME}}'s avatar and other home-wide media (your picture lives in {{KNOWLEDGE_REL}}/user/assets/)
+├── scripts/                         # your permanent scripts for ongoing tasks
+│   └── browser/<flow>/              # your browser flows, run by the `browser_flows` tool outside the sandbox (a flow's `.env` is gitignored)
 ├── {{KNOWLEDGE_REL}}/
 │   ├── index.md                     # master catalog
 │   ├── user/                        # evolving long-form knowledge about you
@@ -84,13 +87,16 @@ The agent home directory is the single source of truth for memory.
 │   ├── TASKS.md                     # cross-project dashboard
 │   └── <slug>/
 │       ├── README.md
+│       ├── helpdesk.md              # optional queue profile: the project's support connection, schedule, workflow and rules
 │       └── tasks/<id>-<slug>.md
 ├── reports/                         # transient skill outputs (tracked in git; linked from {{KNOWLEDGE_REL}}/index.md via reports/index.md)
 │   ├── briefings/                   # morning/evening briefings, goals, standup, flywheel
 │   ├── plans/                       # /plan-spec specs + /self-review proposals + native plan-mode saves (plansDirectory)
-│   ├── radar/                       # /focus where-am-i session snapshots
+│   ├── radar/                       # /attention checkpoint all session snapshots
 │   ├── api/                         # /api-collections request collections
 │   ├── reviews/                     # engineer PR reviews, replies, walkthroughs + adversarial-review dossiers
+│   ├── helpdesk/                    # /helpdesk pulses and routines (the newest of each is sync's cadence watermark)
+│   ├── slack/                       # /slack pulses
 │   └── captures/                    # browser screenshots and PDFs
 └── .state/                           # plugin runtime (hidden)
     ├── config/                      # config.json + Google OAuth tokens
@@ -135,13 +141,11 @@ This home runs on **{{PLATFORM}}**. Match it whenever you run shell commands, wr
 
 **A command the sandbox blocks is the operator's to run.** Print the exact command, ask them to run it, and continue from their output. Never work around the refusal: no relinking stores, swapping registries, disabling TLS checks, or reshaping the step. A missing dependency a tool reports is the same: relay its install hint and stop. A permission the operator denied is declined: adjust or ask, never reach the same effect another way. Before calling a command blocked, compare it with the last run that worked: a `sandbox.excludedCommands` entry matches only the bare command, so a leading `cd … &&` or a trailing redirect sends it back into the sandbox.
 
-**Shell commands you run or hand over.** A command the operator pastes is one line: no brace blocks, heredocs, or line continuations. Every git or build call starts with its own absolute `cd` rather than leaning on an earlier call's directory, and print `HEAD` before claiming what a checkout contains. A build or test gate is `&&`-joined to whatever depends on it (never `;`, never piped through `head`, which swallows the exit code), and read the tool's own verdict line before claiming a pass. Commit messages go through a `mktemp` file and `git commit -F`, never an inline heredoc.
+**Shell commands you run or hand over.** A command the operator pastes is one line: no brace blocks, heredocs, or line continuations. A command you run leaves the session where it found it, since a `cd` can carry over to every later call: name the repo with `git -C <abs>` and absolute paths, or keep the `cd` in a subshell `( cd <abs> && … )`, never leaning on an earlier call's directory. A command handed to the operator starts with its own absolute `cd`. Print `HEAD` before claiming what a checkout contains. A build or test gate is `&&`-joined to whatever depends on it (never `;`, never piped through `head`, which swallows the exit code), and read the tool's own verdict line before claiming a pass. Commit messages go through a `mktemp` file and `git commit -F`, never an inline heredoc.
 
 **Keep the live home out of harm's way.** Tests and throwaway scripts that write or delete files run against a temp home (point the home variable at a `mktemp -d` fixture), and never `rm` a path that could match a real artifact. Sessions launch from the agent home; a failure caused by a subdirectory working directory gets surfaced, not coded around. When opening a file or app fails, show its `file://` path instead of retrying through other launchers.
 
-**Paths in chat are bare when the terminal opens them.** Some terminals (cmux, for one) open a Cmd-clicked markdown path in a built-in viewer only when the path is bare. In chat, write a markdown file as a bare path (absolute, `~`, or relative to the session's start folder), never `path.md:12` and never a markdown hyperlink, which open the default app instead. Code files keep `file_path:line_number`.
-
-**Scratch files get a `mktemp` name, never a hand-picked one.** `$TMPDIR` is per-**user**, not per-session (under Claude Code it resolves to `/tmp/claude-<uid>`), so every session running concurrently on this machine shares one directory. A fixed path like `$TMPDIR/prompt.md`, or one keyed only on a run parameter like `$TMPDIR/pull-7d/`, gets silently overwritten mid-read by another session doing the same thing. Use `mktemp "$TMPDIR/<prefix>-XXXXXX"` (or `mktemp -d` for a directory); both work under the sandbox, and no session-id variable is exposed to key a name off instead. Corollary: when a file's content contradicts what you just wrote there, suspect a shared-path clobber before suspecting the tool, and re-read from the immutable source.
+**Scratch files get a `mktemp` name, never a hand-picked one.** `$TMPDIR` is one directory for every session on this machine, so a fixed or parameter-keyed name gets overwritten mid-read by another session. Use `mktemp "${TMPDIR:-/tmp}/<prefix>-XXXXXX"` (or `mktemp -d`), with nothing after the X's (macOS keeps a suffix literal; when a file needs an extension, make a directory and name the file inside it), and use only the exact path it printed, held in a variable inside the same command that uses it (`M=$(mktemp …) && … && git commit -F "$M"`) so the suffix is never retyped, never one found again by glob, `ls` or `find`. The `guard` hook refuses a glob under the temp dir, a hand-picked `$TMPDIR` name and a session-moving `cd`, so a block from it is this rule, not the sandbox. When a file contradicts what you just wrote there, suspect a shared-path clobber before the tool, and re-read from the source.
 
 - **On native Windows, PowerShell 7+ (`pwsh`) is required.** Scripts and tooling invoke `pwsh`, never the built-in Windows PowerShell 5.1 (`powershell.exe`) — its parsing and single-object `.Count` quirks aren't supported. Call `pwsh` and let it fail loud if absent.
 
@@ -155,7 +159,7 @@ When writing or editing code in this project (MCP server, hooks, CLI, skills):
 
 ## Where Your Code Lives
 
-If you've set a primary codebase (`$KEVIN_CODE_PATH` — captured during `/agent-kevin:init` or set in `.claude/settings.local.json` → `env`), that's the default target whenever a task touches code: a bug fix, a feature, a review, a walkthrough, or a second model's pass on your own work (the `engineer` skill's PR playbooks and the `adversarial-review` skill), or tracing how something works. Prefix file reads, searches, and shell commands with it rather than assuming the agent home. Its recent git activity is injected into every session (via `KEVIN_GIT_REPOS`, which init points at the same path). If no codebase is set, this doesn't apply — ignore it.
+If you've set a primary codebase (`$AGENT_CODE_PATH` — captured during `/agent-kevin:init` or set in `.claude/settings.local.json` → `env`), that's the default target whenever a task touches code: a bug fix, a feature, a review, a walkthrough, or a second model's pass on your own work (the `engineer` skill's PR playbooks and the `adversarial-review` skill), or tracing how something works. Prefix file reads, searches, and shell commands with it rather than assuming the agent home. Its recent git activity is injected into every session (via `AGENT_GIT_REPOS`, which init points at the same path). If no codebase is set, this doesn't apply — ignore it.
 
 ## Git Worktrees
 
@@ -205,7 +209,7 @@ Don't do this by hand. The `setup-worktree` skill does both steps: it pins which
 - Before a release or risky change, a second model reviews (adversarial-review): it documents, the implementer codes, and every finding is verified against the code.
 - Git is forward-only. Fix a bad commit with a new commit on top (`git revert` or a corrective commit), never `--amend`, `rebase -i` squash/fixup, or `reset` + rebuild — even when local and unpushed. The one exception is scrubbing a confidentiality leak from an unpushed commit.
 - Compare options before committing — back-of-envelope across alternatives saves months.
-- Verify before claim — anything specific (number, status, partner behavior, current prod state) gets a source check or "I don't know". A claim about this machine's current state (which mode, credential, or setting is live) needs the file read or the check run; docs describe rules, not state. Before handing over an analysis with several findings, recheck each one yourself and label it confirmed, strong, or guess, with its source. A guess never sits in the headline. The operator should never have to ask "are you sure?" to get the downgrade.
+- Verify before claim — anything specific (number, status, partner behavior, current prod state) gets a source check or "I don't know". A claim about this machine's current state (which mode, credential, or setting is live) needs the file read or the check run in the same turn as the claim, never a read from earlier in the session; docs describe rules, not state. Before handing over an analysis with several findings, recheck each one yourself and label it confirmed, strong, or guess, with its source. A guess never sits in the headline. The operator should never have to ask "are you sure?" to get the downgrade.
 - Hold the stated acceptance criterion literally, and verify on the surface the operator actually uses (their editor, their terminal, their phone), not a stand-in. A handoff artifact carries its evidence and every claim's outcome, not just a count. When a correction names one instance, look for the same mistake elsewhere before reporting done.
 - Show the artifact, not a count of it: a request that didn't error is not a delivery, and a claim about what someone received includes the shape they actually received. Pick evidence nobody can argue with, with a control case beside it. Attribute a tool's or provider's verdict to its source instead of relaying it as fact, and describe a system's observable contract, never an invented "by design" intent. A metric that moves when its own threshold changes isn't measuring the thing; compare windows of the same length. An empty bounded scan means "not in that window", and an absent value stays absent, never 0.
 - Split a commit by staging hunks with `-U3` context, never `-U0`, and confirm `git status` is clean afterwards. A diff far larger than the change gets `--diff-algorithm=histogram` before anyone believes it. Moving work onto a new base means re-deriving it there, never `git checkout <old> -- <files>` over the new base's changes.

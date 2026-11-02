@@ -1,7 +1,16 @@
 import { FOLDERS } from '@/config';
+import { existingTarget } from '@/shared/paths';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'fs';
+import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'fs';
 import { dirname, relative } from 'path';
+
+// ── Async helpers ─────────────────────────────────────────────────────
+
+/** `run` over `items`, `size` at a time, in order: a cap on how many requests one call puts in flight. */
+export const inChunks = async <T, R>(items: readonly T[], size: number, run: (item: T) => Promise<R>): Promise<R[]> => {
+  const chunks = Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, (i + 1) * size));
+  return chunks.reduce<Promise<R[]>>(async (done, chunk) => [...(await done), ...(await Promise.all(chunk.map(run)))], Promise.resolve([]));
+};
 
 // ── Path helpers ──────────────────────────────────────────────────────
 
@@ -17,14 +26,6 @@ export function repoRelative(absolutePath: string): string {
 }
 
 // ── Filesystem helpers ────────────────────────────────────────────────
-
-const existingTarget = (path: string): string => {
-  try {
-    return realpathSync(path);
-  } catch {
-    return path;
-  }
-};
 
 /**
  * Atomic write: serialise to a uniquely named sibling temp file, then rename. A crash leaves the

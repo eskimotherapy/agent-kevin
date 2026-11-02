@@ -9,6 +9,8 @@
  */
 import { FILES, FOLDERS } from '@/config';
 import { classifyGrant, CREDENTIAL_KEY_RE, type GrantClass, PACKS, sha256 } from '@/seed/format';
+import { agentNameIn } from '@/shared/agent-name';
+import { readText } from '@/shared/text';
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
@@ -22,6 +24,7 @@ interface ProjectCandidate {
   slug: string;
   readme: boolean;
   roadmap: boolean;
+  helpdesk: boolean;
 }
 
 interface McpServerCandidate {
@@ -38,6 +41,8 @@ interface ClassifiedGrant {
 
 interface ActivePack {
   name: string;
+  /** `permissions.deny` entries the pack writes — forwarded to the bundle's `permissions.deny` when the pack is carried. */
+  denies: string[];
   /** Secret key NAMES the pack needs — forwarded to the bundle's `secretKeys` when the pack is carried. */
   secretKeys: string[];
   /** Non-secret key NAMES — forwarded to the bundle's `settingsEnv`. */
@@ -54,6 +59,10 @@ export interface SeedScanResult {
   customSkills: string[];
   /** Symlinked skill installs (skills.sh) — not exportable; the recipient reinstalls from the registry. */
   thirdPartySkills: string[];
+  /** The home's own browser flows (`scripts/browser/<name>`); their `.env` never travels. */
+  customFlows: string[];
+  /** The home's other scripts (`scripts/<name>`, files or folders); a `.env` never travels. */
+  customScripts: string[];
   rules: FileCandidate[];
   mcpServers: McpServerCandidate[];
   /** Packs whose full grant set is present in permissions.allow, with the key names they carry. */
@@ -70,11 +79,8 @@ const sameAsTemplate = (homePath: string, templatePath: string): boolean => {
   return home !== null && home === fileHash(templatePath);
 };
 
-const parseAgentName = (identityPath: string): string => {
-  if (!existsSync(identityPath)) return '';
-  const match = readFileSync(identityPath, 'utf-8').match(/^\s*-\s*\*\*Name:\*\*\s*(.+?)\s*$/m);
-  return match?.[1] ?? '';
-};
+const parseAgentName = (identityPath: string): string =>
+  existsSync(identityPath) ? agentNameIn(readText(identityPath)) : '';
 
 const readJson = (path: string): Record<string, unknown> | null => {
   try {
@@ -107,9 +113,8 @@ export const scanSeed = (): SeedScanResult => {
   const home = FOLDERS.HOME;
   const templates = FOLDERS.TEMPLATES;
 
-  const assetsDir = resolve(home, '.claude', 'assets');
-  const avatars = existsSync(assetsDir)
-    ? readdirSync(assetsDir)
+  const avatars = existsSync(FOLDERS.ASSETS)
+    ? readdirSync(FOLDERS.ASSETS)
         .filter((name) => !name.startsWith('.'))
         .sort()
     : [];
@@ -125,7 +130,8 @@ export const scanSeed = (): SeedScanResult => {
         .map((dirent) => ({
           slug: dirent.name,
           readme: existsSync(join(FOLDERS.PROJECTS, dirent.name, 'README.md')),
-          roadmap: existsSync(join(FOLDERS.PROJECTS, dirent.name, 'roadmap.html'))
+          roadmap: existsSync(join(FOLDERS.PROJECTS, dirent.name, 'roadmap.html')),
+          helpdesk: existsSync(join(FOLDERS.PROJECTS, dirent.name, 'helpdesk.md'))
         }))
         .sort((left, right) => left.slug.localeCompare(right.slug))
     : [];
@@ -139,6 +145,19 @@ export const scanSeed = (): SeedScanResult => {
       (lstatSync(join(skillsDir, name)).isSymbolicLink() ? thirdPartySkills : customSkills).push(name);
     }
   }
+
+  const customFlows = existsSync(FOLDERS.HOME_FLOWS)
+    ? readdirSync(FOLDERS.HOME_FLOWS, { withFileTypes: true })
+        .filter((dirent) => dirent.isDirectory() && !dirent.name.startsWith('.'))
+        .map((dirent) => dirent.name)
+        .sort()
+    : [];
+
+  const customScripts = existsSync(FOLDERS.SCRIPTS)
+    ? readdirSync(FOLDERS.SCRIPTS)
+        .filter((name) => !name.startsWith('.') && name !== 'browser')
+        .sort()
+    : [];
 
   const rulesDir = resolve(home, '.claude', 'rules');
   const rules: FileCandidate[] = listMarkdown(rulesDir).map((name) => ({
@@ -159,7 +178,7 @@ export const scanSeed = (): SeedScanResult => {
   const allow = classify(permissionsRaw.allow);
   const activePacks = Object.entries(PACKS)
     .filter(([, def]) => def.grants.every((grant) => permissionsRaw.allow?.includes(grant)))
-    .map(([name, def]) => ({ name, secretKeys: def.secretKeys, settingsEnv: def.settingsEnv }));
+    .map(([name, def]) => ({ name, denies: def.denies ?? [], secretKeys: def.secretKeys, settingsEnv: def.settingsEnv }));
 
   const localSettings = readJson(resolve(home, '.claude', 'settings.local.json'));
   // Credential-shaped keys (some homes keep e.g. an OAuth token in the env block on
@@ -181,6 +200,8 @@ export const scanSeed = (): SeedScanResult => {
     rootRoadmap: existsSync(FILES.ROADMAP),
     customSkills,
     thirdPartySkills,
+    customFlows,
+    customScripts,
     rules,
     mcpServers,
     activePacks,

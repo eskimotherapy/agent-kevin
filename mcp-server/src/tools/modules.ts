@@ -6,6 +6,7 @@
  * `google_auth` tool itself lives in google-search-console.ts.)
  */
 export const TOOL_MODULES = [
+  'appstore',
   'browser',
   'browser-flows',
   'capture',
@@ -14,10 +15,13 @@ export const TOOL_MODULES = [
   'curl',
   'database',
   'database-fork',
-  'focus',
+  'attention',
   'github',
+  'github-sweep',
+  'github-writes',
   'google-page-speed',
   'google-search-console',
+  'helpdesk',
   'home-history',
   'knowledge',
   'open-page-rank',
@@ -25,6 +29,7 @@ export const TOOL_MODULES = [
   'reports',
   'seed',
   'serpapi',
+  'slack',
   'status',
   'tasks',
   'upgrade',

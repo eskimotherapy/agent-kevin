@@ -5,13 +5,12 @@ import type { AgendaItem, TodayView } from '../types';
 
 import { COMMANDS_FEATURE } from '../shared/catalog';
 import { cliArgv, cliError } from '../shared/cli';
+import { PRIORITY_COLORS } from '../shared/priority';
 import type { TaskFrontmatter } from './today';
 import { STALE_SYNC_HOURS, buildToday, formatAge, parseEmoji, summarize } from './today';
 
-const todayViews = atom({ plugin: 'agent-kevin', key: 'todayViews' } as const, {});
-
-const VIEWS_KEPT = 10;
-const PRIORITY_COLORS: Record<string, string> = { P0: 'red', P1: 'yellow' };
+const todayBand = atom({ plugin: 'agent-kevin', key: 'todayBand' } as const, null);
+const sessionBand = atom({ plugin: 'agent-kevin', key: 'sessionBand' } as const, null);
 
 // The session root, not its cwd: a shell `cd` in a turn moves the cwd out of the home.
 async function runCli($: EngineInterface, args: readonly string[]): Promise<string> {
@@ -22,6 +21,10 @@ async function runCli($: EngineInterface, args: readonly string[]): Promise<stri
     throw cliError(stderr, args, exitCode);
   }
   return stdout;
+}
+
+async function readTasks($: EngineInterface): Promise<TaskFrontmatter[]> {
+  return JSON.parse(await runCli($, ['task', 'query'])) as TaskFrontmatter[];
 }
 
 async function captureAs($: EngineInterface, kind: 'inbox' | 'feedback', text: string) {
@@ -42,7 +45,7 @@ async function todayView($: EngineInterface): Promise<TodayView> {
     timezone: string;
   };
   const [tasks, syncedAt, identityText, now] = await Promise.all([
-    runCli($, ['task', 'query']).then((text) => JSON.parse(text) as TaskFrontmatter[]),
+    readTasks($),
     $.fs
       .read(`${data}/cadence.json`)
       .then((text) => (JSON.parse(text) as { sync?: string }).sync)
@@ -63,34 +66,64 @@ export const registerCommands = (on: On): void => {
 
   on('command.run', { command: 'lesson' }, ($, e) => captureAs($, 'feedback', e.args));
 
-  on('command.run', { command: 'done' }, async ($, e) => {
-    const id = e.args.trim();
-    if (!id) {
-      return { text: 'Usage: /done <task-id>' };
-    }
-    await runCli($, ['task', 'close', id]);
-    return { text: `Closed ${id}` };
-  });
-
+  // Claude reads the one-line summary; the person sees the agenda in the band until they dismiss it.
   on('command.run', { command: 'today' }, async ($) => {
     const view = await todayView($).catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
     if (typeof view === 'string') {
       return { text: `Couldn't read today's state: ${view}` };
     }
-    const text = summarize(view);
-    await update($, todayViews, (views) =>
-      Object.fromEntries([...Object.entries(views), [text, view]].slice(-VIEWS_KEPT))
-    );
-    return { text };
+    await update($, todayBand, () => view);
+    return { context: [summarize(view)] };
   });
 
-  // Claude reads the one-line summary; the transcript draws the agenda stored under it.
-  on('ui.render', { component: 'CommandOutput', props: { command: 'today' } }, async ($, e, next) => {
-    const view = (await read($, todayViews))[e.props.text];
-    if (view === undefined) {
-      return next(e);
+  on('command.run', { command: 'session' }, async ($) => {
+    const id = await $.session.id();
+    await update($, sessionBand, () => id);
+    return { context: [`Session id: ${id}`] };
+  });
+
+  // A /clear or a resume starts another conversation in the same process.
+  on('session.end', { reason: ['clear', 'resume'] }, async ($, e, next) => {
+    await Promise.all([update($, todayBand, () => null), update($, sessionBand, () => null)]);
+    return next(e);
+  });
+
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const below = await next(e);
+    const id = await read($, sessionBand);
+    if (id === null || e.props.hasSurvey) {
+      return below;
     }
-    const { Box, Text } = $.ui.resolve(e);
+    const { Box, Button, Text } = $.ui.resolve(e);
+    return (
+      <Box flexDirection="column">
+        <Box gap={1}>
+          <Text bold>Session</Text>
+          <Text>{id}</Text>
+          <Box marginLeft={2} gap={2}>
+            <Button
+              key="session:copy"
+              label="Copy"
+              onPress={async (press) => {
+                const copied = await $.ui.copy({ text: id, surface: press.surface });
+                $.ui.toast(copied.isCopied ? 'Session id copied' : `Couldn't copy the session id (${copied.reason})`);
+              }}
+            />
+            <Button key="session:dismiss" dimColor label="Dismiss" onPress={() => update($, sessionBand, () => null)} />
+          </Box>
+        </Box>
+        {below}
+      </Box>
+    );
+  });
+
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const below = await next(e);
+    const view = await read($, todayBand);
+    if (view === null || e.props.hasSurvey) {
+      return below;
+    }
+    const { Box, Button, Text } = $.ui.resolve(e);
     const isStale = view.syncAgeHours === null || view.syncAgeHours >= STALE_SYNC_HOURS;
     const idWidth = Math.max(0, ...[...view.overdue, ...view.dueToday].map((item) => item.id.length));
     const row = (item: AgendaItem, isLate: boolean) => (
@@ -118,13 +151,15 @@ export const registerCommands = (on: On): void => {
       ) : null;
     return (
       <Box flexDirection="column">
-        <Box>
-          <Text>{view.emoji} </Text>
+        <Box gap={1}>
+          <Text>{view.emoji}</Text>
           <Text bold>Today</Text>
           <Text dimColor>
-            {' '}
             · {view.dateLabel} · {view.hijriLabel}
           </Text>
+          <Box marginLeft={2}>
+            <Button key="today:dismiss" dimColor label="Dismiss" onPress={() => update($, todayBand, () => null)} />
+          </Box>
         </Box>
         {section('Overdue', view.overdue, true)}
         {section('Due today', view.dueToday, false)}
@@ -138,6 +173,7 @@ export const registerCommands = (on: On): void => {
             ⟳ {view.syncAgeHours === null ? 'never synced' : `last sync ${formatAge(view.syncAgeHours)}`}
           </Text>
         </Box>
+        {below}
       </Box>
     );
   });

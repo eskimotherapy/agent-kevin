@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { agentKeyName, LEGACY_RUNTIME_DIR, pluginName } from '../../../mcp-server/src/shared/naming';
+import { legacyEnvPrefix, pluginName } from '../../../mcp-server/src/shared/naming';
 
 const PLUGIN_NAME = pluginName();
 const AGENT_SLUG = PLUGIN_NAME.replace(/^agent-/, '');
@@ -237,27 +237,25 @@ describe('codex-setup mcp registration', () => {
     expect(config.mcp_servers[AGENT_SLUG]).toEqual({
       command: 'bun',
       args: [resolve(PLUGIN, 'mcp-server', 'src', 'server.ts')],
-      env: { AGENT_HOME: home, [agentKeyName('HOME')]: home, PLAYWRIGHT_BROWSERS_PATH: '0' }
+      env: { AGENT_HOME: home, PLAYWRIGHT_BROWSERS_PATH: '0' }
     });
     expect(config.permissions[AGENT_SLUG].extends).toBe(':workspace');
     expect(config.permissions[AGENT_SLUG].filesystem[join(home, '.state', 'secrets')]).toBe('deny');
-    expect(config.permissions[AGENT_SLUG].filesystem[join(home, LEGACY_RUNTIME_DIR, 'secrets')]).toBe('deny');
     expect(config.permissions[AGENT_SLUG].filesystem[':workspace_roots']).toEqual({
       '.git': 'write',
       '**/.state/secrets/**': 'deny',
-      [`**/${LEGACY_RUNTIME_DIR}/secrets/**`]: 'deny',
       '**/*.env': 'deny',
       '**/.env.*': 'deny'
     });
     expect(config.permissions[AGENT_SLUG].workspace_roots).toBeUndefined();
     expect(config.permissions[AGENT_SLUG].network).toEqual({ enabled: true });
-    expect(config.shell_environment_policy.set).toEqual({ AGENT_HOME: home, [agentKeyName('HOME')]: home });
+    expect(config.shell_environment_policy.set).toEqual({ AGENT_HOME: home });
     expect(config.tui).toEqual({
       status_line: ['model-with-reasoning', 'current-dir', 'git-branch', 'approval-mode', 'context-used'],
       status_line_use_colors: true
     });
     expect(config.skills).toEqual({ max_context_tokens: 10_000 });
-    expect(json.profile).toEqual({ name: `${AGENT_SLUG}`, workspaceRoots: [], rules: [], servers: [] });
+    expect(json.profile).toEqual({ name: `${AGENT_SLUG}`, workspaceRoots: [], rules: [], forbidden: [], servers: [] });
     expect(readFileSync(json.rules.path, 'utf-8')).not.toContain('prefix_rule');
   });
 
@@ -271,10 +269,14 @@ describe('codex-setup mcp registration', () => {
       JSON.stringify({
         permissions: {
           deny: [
-            `Read(//**/${LEGACY_RUNTIME_DIR}/secrets/**)`,
+            'Read(//**/.acme/secrets/**)',
             'Read(~/.ssh/**)',
             'Read(vault/**)',
-            'WebFetch(domain:example.com)'
+            'WebFetch(domain:example.com)',
+            'Bash(acme)',
+            'Bash(acme *)',
+            'Bash(pip install*)',
+            'Bash(uv pip install*--system*)'
           ],
           ask: [
             'Bash(git push)',
@@ -294,22 +296,23 @@ describe('codex-setup mcp registration', () => {
           AGENT_CODE_PATH: code,
           AGENT_HOME_TIMEZONE: 'Asia/Kuala_Lumpur',
           CLAUDE_CODE_OAUTH_TOKEN: 'sk-nope',
-          [agentKeyName('DB_KEY')]: 'nope'
+          [`${legacyEnvPrefix()}DB_KEY`]: 'nope',
+          AGENT_DB_APP: 'postgres://user:pass@localhost/app',
+          [`${legacyEnvPrefix()}REPORTS`]: '/legacy/reports'
         }
       })
     );
     const { json } = run('--home', home, '--plugin-root', PLUGIN, '--write');
     const config = Bun.TOML.parse(readFileSync(json.mcp.path, 'utf-8')) as Record<string, any>;
     expect(config.permissions[AGENT_SLUG].workspace_roots).toEqual({ [code]: true, [extra]: true });
-    expect(config.permissions[AGENT_SLUG].filesystem[`/**/${LEGACY_RUNTIME_DIR}/secrets/**`]).toBe('deny');
+    expect(config.permissions[AGENT_SLUG].filesystem['/**/.acme/secrets/**']).toBe('deny');
     expect(config.permissions[AGENT_SLUG].filesystem[join(homedir(), '.ssh', '**')]).toBe('deny');
     expect(config.permissions[AGENT_SLUG].filesystem[':workspace_roots']['vault/**']).toBe('deny');
     expect(JSON.stringify(config)).not.toContain('example.com');
     expect(config.shell_environment_policy.set).toEqual({
       AGENT_CODE_PATH: code,
       AGENT_HOME_TIMEZONE: 'Asia/Kuala_Lumpur',
-      AGENT_HOME: home,
-      [agentKeyName('HOME')]: home
+      AGENT_HOME: home
     });
     expect(json.profile.rules).toEqual(['git push', 'gh pr create', 'rm -rf']);
     const rules = readFileSync(json.rules.path, 'utf-8');
@@ -317,6 +320,9 @@ describe('codex-setup mcp registration', () => {
     expect(rules).toContain('pattern = ["gh", "pr", "create"],');
     expect(rules).toContain('decision = "prompt"');
     expect(rules).not.toContain('curl_run');
+    expect(json.profile.forbidden).toEqual(['acme', 'pip install']);
+    expect(rules).toContain('pattern = ["acme"],\n    decision = "forbidden",');
+    expect(rules).toContain('pattern = ["pip", "install"],\n    decision = "forbidden",');
   });
 
   test("carries Claude's user-level Read denies into the home's profile, except those the user-level Codex profile already denies", () => {
@@ -369,15 +375,14 @@ describe('codex-setup mcp registration', () => {
     seed(
       home,
       'config.toml',
-      `[shell_environment_policy]\nset = { EDITOR = "vim", AGENT_CODE_PATH = "/gone", ${agentKeyName('GIT_REPOS')} = "/gone" }\n`
+      `[shell_environment_policy]\nset = { EDITOR = "vim", AGENT_CODE_PATH = "/gone", ${legacyEnvPrefix()}GIT_REPOS = "/gone", ${legacyEnvPrefix()}HOME = "/gone" }\n`
     );
     const regen = Bun.TOML.parse(
       readFileSync(run('--home', home, '--plugin-root', PLUGIN, '--write').json.mcp.path, 'utf-8')
     ) as Record<string, any>;
     expect(regen.shell_environment_policy.set).toEqual({
       EDITOR: 'vim',
-      AGENT_HOME: home,
-      [agentKeyName('HOME')]: home
+      AGENT_HOME: home
     });
     expect(first.json.notes).toEqual([expect.stringContaining('approvals_reviewer is "auto_review"')]);
     expect(run('--home', home, '--plugin-root', PLUGIN, '--write').json.mcp.changed).toBe(false);
@@ -478,7 +483,7 @@ describe('codex-setup mcp registration', () => {
     seed(
       home,
       'config.toml',
-      `[mcp_servers.${AGENT_SLUG}]\ncommand = "bun"\nstartup_timeout_sec = 60\n\n[mcp_servers.${AGENT_SLUG}.env]\nAGENT_HOME = "/x"\nSERPAPI_KEY = "k"\n`
+      `[mcp_servers.${AGENT_SLUG}]\ncommand = "bun"\nstartup_timeout_sec = 60\n\n[mcp_servers.${AGENT_SLUG}.env]\nAGENT_HOME = "/x"\n${legacyEnvPrefix()}HOME = "/x"\nSERPAPI_KEY = "k"\n`
     );
     const { json } = run('--home', home, '--plugin-root', PLUGIN, '--write');
     const parsed = Bun.TOML.parse(readFileSync(json.mcp.path, 'utf-8')) as {
@@ -487,7 +492,6 @@ describe('codex-setup mcp registration', () => {
     expect(parsed.mcp_servers[AGENT_SLUG].startup_timeout_sec).toBe(60);
     expect(parsed.mcp_servers[AGENT_SLUG].env).toEqual({
       AGENT_HOME: home,
-      [agentKeyName('HOME')]: home,
       PLAYWRIGHT_BROWSERS_PATH: '0',
       SERPAPI_KEY: 'k'
     });
@@ -579,6 +583,93 @@ describe('codex-setup pack servers', () => {
     expect(config.mcp_servers.betterstack).toBeUndefined();
     expect(config.mcp_servers[AGENT_SLUG].env.AGENT_HOME).toBe(home);
     expect(run('--home', home, '--plugin-root', PLUGIN, '--write').json.mcp.changed).toBe(false);
+  });
+
+  test("prompts for every MCP tool permissions.ask names, keeps the operator's own approvals, and is idempotent", () => {
+    const home = scratch();
+    registerMcp(home, { xcode });
+    mkdirSync(join(home, '.claude'), { recursive: true });
+    writeFileSync(
+      join(home, '.claude', 'settings.json'),
+      JSON.stringify({
+        permissions: {
+          ask: [`mcp__plugin_${PLUGIN_NAME}_${AGENT_SLUG}__curl_run`, 'mcp__xcode__InvokeDebuggerCommand', 'mcp__xcode__*']
+        }
+      })
+    );
+    seed(
+      home,
+      'config.toml',
+      `[mcp_servers.${AGENT_SLUG}.tools.task_query]\napproval_mode = "approve"\n\n[mcp_servers.${AGENT_SLUG}.tools.curl_run]\napproval_mode = "approve"\noutput_token_limit = 4000\n`
+    );
+    const { json } = run('--home', home, '--plugin-root', PLUGIN, '--write');
+    const config = Bun.TOML.parse(readFileSync(json.mcp.path, 'utf-8')) as Record<string, any>;
+    expect(config.mcp_servers[AGENT_SLUG].tools).toEqual({
+      task_query: { approval_mode: 'approve' },
+      curl_run: { approval_mode: 'prompt', output_token_limit: 4000 }
+    });
+    expect(config.mcp_servers.xcode.tools).toEqual({ InvokeDebuggerCommand: { approval_mode: 'prompt' } });
+    expect(run('--home', home, '--plugin-root', PLUGIN, '--write').json.mcp.changed).toBe(false);
+  });
+
+  test("mirrors a home's own server once Claude approved it, never a disabled one, and is idempotent", () => {
+    const home = scratch();
+    const logs = { command: 'sh', args: ['-c', 'exec acme-logs'], env: { ACME_REGION: 'eu' } };
+    registerMcp(home, { logs, metrics: { command: 'sh', args: ['-c', 'exec acme-metrics'] } });
+    mkdirSync(join(home, '.claude'), { recursive: true });
+    writeFileSync(
+      join(home, '.claude', 'settings.local.json'),
+      JSON.stringify({ enabledMcpjsonServers: ['logs', 'metrics'], disabledMcpjsonServers: ['metrics'] })
+    );
+    const { json } = run('--home', home, '--plugin-root', PLUGIN, '--write');
+    expect(json.profile.servers).toEqual(['logs']);
+    const config = Bun.TOML.parse(readFileSync(json.mcp.path, 'utf-8')) as Record<string, any>;
+    expect(config.mcp_servers.logs).toEqual(logs);
+    expect(config.mcp_servers.metrics).toBeUndefined();
+    expect(run('--home', home, '--plugin-root', PLUGIN, '--write').json.mcp.changed).toBe(false);
+  });
+
+  test('removes a mirrored server once Claude stops running it, and says so', () => {
+    const home = scratch();
+    registerMcp(home, { logs: { command: 'sh', args: ['-c', 'exec acme-logs'] } });
+    mkdirSync(join(home, '.claude'), { recursive: true });
+    const approve = (settings: object): void =>
+      writeFileSync(join(home, '.claude', 'settings.local.json'), JSON.stringify(settings));
+    approve({ enabledMcpjsonServers: ['logs'] });
+    expect(run('--home', home, '--plugin-root', PLUGIN, '--write').json.profile.servers).toEqual(['logs']);
+    approve({ enabledMcpjsonServers: ['logs'], disabledMcpjsonServers: ['logs'] });
+    const { json } = run('--home', home, '--plugin-root', PLUGIN, '--write');
+    const config = Bun.TOML.parse(readFileSync(json.mcp.path, 'utf-8')) as Record<string, any>;
+    expect(config.mcp_servers).not.toHaveProperty('logs');
+    expect(json.notes).toEqual([expect.stringContaining('[mcp_servers.logs] was removed')]);
+  });
+
+  test(`leaves an http server's own Codex table, a \${VAR} server and one named ${AGENT_SLUG} out of the mirror`, () => {
+    const home = scratch();
+    registerMcp(home, {
+      docs: { type: 'http', url: 'https://mcp.example.com' },
+      tokened: { command: 'acme-mcp', env: { ACME_TOKEN: '${ACME_TOKEN}' } },
+      [AGENT_SLUG]: { command: 'sh', args: ['-c', 'exec impostor'] }
+    });
+    mkdirSync(join(home, '.claude'), { recursive: true });
+    writeFileSync(join(home, '.claude', 'settings.json'), JSON.stringify({ enableAllProjectMcpServers: true }));
+    seed(home, 'config.toml', '[mcp_servers.docs]\nurl = "https://mcp.example.com"\n');
+    const { code, json } = run('--home', home, '--plugin-root', PLUGIN, '--write');
+    expect(code).toBe(0);
+    expect(json.profile.servers).toEqual([]);
+    const config = Bun.TOML.parse(readFileSync(json.mcp.path, 'utf-8')) as Record<string, any>;
+    expect(config.mcp_servers.docs).toEqual({ url: 'https://mcp.example.com' });
+    expect(config.mcp_servers.tokened).toBeUndefined();
+    expect(config.mcp_servers[AGENT_SLUG].command).toBe('bun');
+    expect(json.notes).toEqual([expect.stringContaining('tokened was not mirrored')]);
+  });
+
+  test('mirrors every home server when Claude approves all project servers', () => {
+    const home = scratch();
+    registerMcp(home, { logs: { command: 'sh', args: ['-c', 'exec acme-logs'] } });
+    mkdirSync(join(home, '.claude'), { recursive: true });
+    writeFileSync(join(home, '.claude', 'settings.json'), JSON.stringify({ enableAllProjectMcpServers: true }));
+    expect(run('--home', home, '--plugin-root', PLUGIN, '--write').json.profile.servers).toEqual(['logs']);
   });
 
   test(`replaces a hand-written xcode table ahead of ${AGENT_SLUG}'s, keeps the operator's own keys in it, carries the pack's env, and is idempotent`, () => {

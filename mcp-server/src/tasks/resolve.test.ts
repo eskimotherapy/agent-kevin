@@ -21,6 +21,7 @@ const task = (id: string, due: string, status: TaskStatus = 'open'): TaskFile =>
     depends_on: [],
     blocked_by: '',
     parent: '',
+    issue: '',
     closed: status === 'done' ? daysAgoDate(0) : ''
   };
   return { frontmatter, description: '', checklist: [], thread: [], filePath: `/tasks/${id}-slug.md` };
@@ -53,5 +54,22 @@ describe('resolveTasks dueSoon', () => {
       task('ac-003', daysAgoDate(-2), 'blocked')
     ]);
     expect(ids(result.dueSoon)).toEqual(['ac-003']);
+  });
+});
+
+describe('resolveTasks clearedBlockers', () => {
+  const withBlocker = (id: string, status: TaskStatus): TaskFile => {
+    const base = task(id, '', status);
+    return { ...base, frontmatter: { ...base.frontmatter, blocked_by: 'Waiting on the vendor' } };
+  };
+
+  test('clears a leftover blocker on a task moved back to open or active', () => {
+    const result = resolveTasks([withBlocker('ac-001', 'open'), withBlocker('ac-002', 'active')]);
+    expect(ids(result.clearedBlockers)).toEqual(['ac-001', 'ac-002']);
+  });
+
+  test('keeps the blocker on a task that is still blocked', () => {
+    const result = resolveTasks([withBlocker('ac-001', 'blocked')]);
+    expect(ids(result.clearedBlockers)).toEqual([]);
   });
 });

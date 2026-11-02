@@ -10,7 +10,7 @@ description: >
   and its test video. Picks the playbook, applies 23 engineering principles (laziness protocol,
   prove it works, fix root causes…), and runs a comment pass before a diff is shown. Triggers on "fix", "build", "refactor", "simplify", "why is this slow", "how
   does X work", "why is X like this", "architect this", "blast radius", "interrogate", "review PR
-  123", "reply to the comments on my PR", "walk me through my PR", "engineer help".
+  123", "reply to the comments on my PR", "walk me through my PR", "github sweep", "engineer help".
 allowed-tools:
   - Agent
   - AskUserQuestion
@@ -18,9 +18,13 @@ allowed-tools:
   - mcp__plugin_agent-kevin_kevin__github_pr_diff
   - mcp__plugin_agent-kevin_kevin__github_pr_comments
   - mcp__plugin_agent-kevin_kevin__github_pr_list
+  - mcp__plugin_agent-kevin_kevin__github_pr_checks
   - mcp__plugin_agent-kevin_kevin__github_run_list
   - mcp__plugin_agent-kevin_kevin__github_run_view
+  - mcp__plugin_agent-kevin_kevin__github_run_log
   - mcp__plugin_agent-kevin_kevin__github_issue_view
+  - mcp__plugin_agent-kevin_kevin__github_sweep
+  - mcp__plugin_agent-kevin_kevin__github_issue_update
   - mcp__plugin_agent-kevin_kevin__github_fast_forward
   - mcp__plugin_agent-kevin_kevin__setup_worktree
   - mcp__plugin_agent-kevin_kevin__list_worktrees
@@ -28,6 +32,7 @@ allowed-tools:
   - mcp__plugin_agent-kevin_kevin__database_query
   - mcp__plugin_agent-kevin_kevin__video_frames
   - mcp__plugin_agent-kevin_kevin__report_write
+  - mcp__plugin_agent-kevin_kevin__attention_write
 ---
 
 # Engineer
@@ -43,6 +48,7 @@ The working method for code: a playbook per kind of task, principles the playboo
 1. Read the repo's `AGENTS.md` and, when it has one, its `.claude/CLAUDE.md`. The repo's build loop and conventions beat anything here, and the home manual's Engineering Standards beat the playbooks. A repo's agent docs follow one layout: a full `AGENTS.md` at the root and a `.claude/CLAUDE.md` holding `@../AGENTS.md`, no symlinks, each harness file in its own dot-folder.
 2. Match the task to a playbook, open it, and copy its steps into your todo list verbatim. A step you choose to skip stays in the list as `skip: <reason>`. A new task in a long conversation gets re-matched, not folded into the last playbook.
 3. Read a principle's file before applying it. Name a principle in your reply only when it changed a decision, and name the decision it changed.
+4. Work that starts from a GitHub issue labelled `accepted`, on a repo a helpdesk queue raises to (the `## Raising` section of a `projects/<slug>/helpdesk.md` in the home names it), follows the helpdesk lifecycle and moves the issue to `in progress` before the first edit: offer `github_issue_update` with `add_labels: ["in progress"]` and `remove_labels: ["accepted"]`, and apply it on a yes. A repo without the label returns an error; relay it and carry on. Once the fix is proven, and before it is committed, the issue gets the release it ships in: offer one `github_issue_update` with `milestone` set to that version (the repo's manual says where the version lives; ask when unsure) and `remove_labels: ["in progress"]`, and write `Fixes #<n>` in the commit message or PR description, so GitHub closes the issue as completed when it reaches the default branch. A milestone the repo doesn't have yet returns an error; ask the operator to create it. An issue on any other repo belongs to whoever runs it: leave its labels, milestone and state alone, and write `Fixes #<n>` only when the operator asks.
 
 ## Playbooks
 
@@ -53,7 +59,7 @@ The working method for code: a playbook per kind of task, principles the playboo
 | Why is X like this; where did this number come from | [why](references/playbooks/why.md) |
 | A defect to reproduce, root-cause, and fix | [bug fix](references/playbooks/bug-fix.md) |
 | New or changed behavior | [feature](references/playbooks/feature.md) |
-| Simplify, clean up, "is this over-engineered?", `/engineer simplify <target>` | [simplify](references/playbooks/simplify.md) |
+| Simplify, clean up, double-check, "simplify and review", "review the changes", "is this over-engineered?", `/engineer simplify [target]` (no target: this session's changes) | [simplify](references/playbooks/simplify.md) |
 | Same behavior, better structure: a refactor or reshape | [refactoring](references/playbooks/refactoring.md) |
 | A measured slowness | [performance](references/playbooks/perf.md) |
 | Push one metric toward a target | [hillclimb](references/playbooks/hillclimb.md) |
@@ -70,13 +76,14 @@ The working method for code: a playbook per kind of task, principles the playboo
 | Test whether a skill or prompt change changes behavior | [eval](references/playbooks/eval.md) |
 | Give a repo a scripted way to prove the app works | [verification skill](references/playbooks/verification-skill.md) |
 
-Pull requests share one [foundation](references/pr/foundation.md) (resolve the PR, prior context, understand the change, a local build in a worktree) and never post to GitHub; the operator pastes. Whose PR it is picks the playbook:
+Pull requests share one [foundation](references/pr/foundation.md) (resolve the PR, prior context, understand the change, a local build in a worktree) and never post to GitHub, with one exception: a new title or description for the operator's own PR, applied with `github_pr_update` once they approve it. Everything else the operator pastes. Whose PR it is picks the playbook:
 
 | Task | Playbook |
 |---|---|
 | A teammate's PR: "review 142", `/engineer review 142` | [pr review](references/playbooks/pr-review.md) |
 | The review on your own PR: "reply to the comments", `/engineer replies 142` | [pr replies](references/playbooks/pr-replies.md) |
 | Present or record your own PR: "prep my PR for standup", `/engineer walkthrough 142` | [pr walkthrough](references/playbooks/pr-walkthrough.md) |
+| Everything on GitHub waiting on you, with a reply drafted for each: "github sweep", "what do I owe on GitHub", `/engineer sweep` | [github sweep](references/playbooks/github-sweep.md) |
 
 Cross-cutting references:
 
@@ -84,7 +91,8 @@ Cross-cutting references:
 - N competing attempts, then pick and graft: [arena](references/arena.md). N workers over slices or a race: [swarm](references/swarm.md).
 - Several reviewers attacking your own change before it's a PR: [interrogate](references/interrogate.md). A second model on your work, code or not: the adversarial-review skill. Someone else's PR: [pr review](references/playbooks/pr-review.md).
 - Before any diff is presented: [comment pass](references/comment-pass.md).
-- Commit messages and PR descriptions: [handoff](references/handoff.md) and [technical writing](references/technical-writing.md).
+- An explanation that earns a page (architecture, research, a subsystem's how): [explainer](references/explainer.md), never a hand-written HTML file.
+- Commit messages, PR descriptions, and opening the PR (`github_pr_create`, always asks): [handoff](references/handoff.md) and [technical writing](references/technical-writing.md).
 - A reviewable trail for long or unattended work: [decision log](references/decision-log.md).
 
 ## How much rigor

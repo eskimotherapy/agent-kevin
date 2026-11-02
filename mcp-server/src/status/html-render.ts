@@ -27,10 +27,12 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import type { ManifestEntry } from '@/context';
 import type { HistoryState } from '@/home/history';
-import { BANNER_LINES, BANNER_TAG } from '@/shared/banner';
+import { BANNER_LINES, bannerTag } from '@/shared/banner';
 import { daysBetween } from '@/shared/date';
 import { jsonBlock } from '@/shared/json-block';
-import { RUNTIME_DIR, agentEnvPrefix, agentKeyName } from '@/shared/naming';
+import { RUNTIME_DIR } from '@/shared/naming';
+import { THEME_BLOCK } from '@/shared/theme';
+import { issueLabel } from '@/tasks/issue';
 import type {
   ContextGroup,
   ProfileSection,
@@ -42,12 +44,13 @@ import type {
   SkillInfo,
   StaticImport,
   StatusSnapshot,
+  SurfaceLink,
   TaskRef
 } from './collect';
-import { focusData, horizonLabel } from './focus-data';
-import { FOCUS_CSS, renderFocusLanes } from './focus-render';
+import { attentionData, horizonLabel } from './attention-data';
+import { ATTENTION_CSS, renderAttentionLanes } from './attention-render';
 import { humanBytes, relTime, shortToolName, tildifyHome, truncate } from './format';
-import { escapeHtml, nameHue } from './html-primitives';
+import { escapeHtml, projectHue } from './html-primitives';
 
 const TEMPLATE = readFileSync(new URL('dashboard.html', import.meta.url), 'utf-8');
 
@@ -90,10 +93,14 @@ const pathLink = (path: string, cls = 'plink'): string => {
   return `<a class="${cls}" href="file://${esc(encodeURI(abs))}">${esc(tildifyHome(abs))}</a>`;
 };
 
-const projectColor = (name: string): string => `hsl(${nameHue(name)}, 55%, 62%)`;
+const projectColor = (name: string, hues: Readonly<Record<string, number>> = {}): string =>
+  `hsl(${projectHue(name, hues)}, 55%, 62%)`;
 
-const projChip = (name: string): string =>
-  `<span class="chip proj"><i style="background:${projectColor(name)}"></i>${esc(name)}</span>`;
+const projChip = (name: string, hues: Readonly<Record<string, number>> = {}): string =>
+  `<span class="chip proj"><i style="background:${projectColor(name, hues)}"></i>${esc(name)}</span>`;
+
+const pinRow = (icon: string, link: string, chip = ''): string =>
+  `<div class="row" data-row data-cat="pinned"><span style="flex:none">${esc(icon)}</span><span class="grow">${link}</span>${chip}</div>`;
 
 /** Layer badge for instruction/rule sources — user (~/.claude), project (HOME),
  *  or local. Colored so the two scopes read apart at a glance. */
@@ -238,6 +245,7 @@ const taskRow = (ref: TaskRef, snap: StatusSnapshot, options: TaskRowOptions = {
     : '';
   const metaItem = (key: string, valueHtml: string): string =>
     `<span class="tb-item"><span class="tb-k">${esc(key)}</span><span class="tb-v">${valueHtml}</span></span>`;
+  const issue = issueLabel(ref.issue);
   // `depends on` ids link to their task files when the id resolves (live or
   // archived); unknown ids fall back to plain text.
   const depsHtml = ref.dependsOn
@@ -247,14 +255,15 @@ const taskRow = (ref: TaskRef, snap: StatusSnapshot, options: TaskRowOptions = {
     metaItem('status', esc(ref.status)),
     ref.due && metaItem('due', esc(ref.due)),
     ref.updated && metaItem('updated', esc(ref.updated)),
-    ref.dependsOn.length && metaItem('depends on', depsHtml)
+    ref.dependsOn.length && metaItem('depends on', depsHtml),
+    issue && metaItem('issue', extLink(ref.issue, issue))
   ].filter((part): part is string => Boolean(part));
   const note = ref.blockedBy
     ? `<div class="tb-note"><span class="tb-note-k">blocked by</span>${esc(ref.blockedBy)}</div>`
     : '';
   return `<details class="task" data-row data-cat="${esc(ref.project)}"><summary><span class="tid nowrap">${
     ref.path ? mdLink(snap, ref.path, ref.id) : esc(ref.id)
-  }</span><span class="ttl">${esc(ref.title)}</span>${options.noProject ? '' : projChip(ref.project)}${cmtHtml}${dueHtml}<span class="pri ${esc(
+  }</span><span class="ttl">${esc(ref.title)}</span>${options.noProject ? '' : projChip(ref.project, snap.projectHues)}${cmtHtml}${dueHtml}<span class="pri ${esc(
     ref.priority.toLowerCase()
   )}">${esc(ref.priority)}</span><span class="caret" aria-hidden="true">▸</span></summary><div class="taskbody"><div class="tb-meta">${items.join('')}</div>${note}</div></details>`;
 };
@@ -277,7 +286,7 @@ const taskGroup = (
  *  and wires the same client filter (`data-catchips` → `data-catfilter`),
  *  matched against each row's `data-cat` (the project). Busiest projects first;
  *  hidden when there's only one project to filter between. */
-const projectFilterChips = (refs: readonly { project: string }[]): string => {
+const projectFilterChips = (refs: readonly { project: string }[], hues: Readonly<Record<string, number>>): string => {
   const counts = refs.reduce<Record<string, number>>((acc, ref) => {
     acc[ref.project] = (acc[ref.project] ?? 0) + 1;
     return acc;
@@ -289,7 +298,7 @@ const projectFilterChips = (refs: readonly { project: string }[]): string => {
       dot ? `<i style="background:${dot}"></i>` : ''
     }${esc(label)} <span class="dim">${count}</span></button>`;
   return `<div class="chips" data-catchips>${chip('all', 'All', refs.length, '', true)}${present
-    .map((project) => chip(project, project, counts[project], projectColor(project), false))
+    .map((project) => chip(project, project, counts[project], projectColor(project, hues), false))
     .join('')}</div>`;
 };
 
@@ -326,18 +335,20 @@ const reportRow = (report: ReportRef, snap: StatusSnapshot): string => {
  *  actually has reports. Each carries the same colored dot the matching row
  *  chips use (briefings borrows the briefing skill's hue), so the filter reads
  *  as the same vocabulary as the list. `data-catchips` wires the client filter. */
-const reportChips = (reports: ReportRef[]): string => {
+const reportChips = (reports: ReportRef[], pinned: number): string => {
   const counts = reports.reduce<Record<string, number>>((acc, report) => {
     if (report.category) acc[report.category] = (acc[report.category] ?? 0) + 1;
     return acc;
   }, {});
   const present = REPORT_CATEGORY_ORDER.filter((category) => counts[category]);
-  if (present.length < 2) return ''; // nothing to filter between
+  if (present.length < 2 && pinned === 0) return ''; // nothing to filter between
   const chip = (filter: string, label: string, count: number, dotKey: string, active: boolean): string => {
     const dot = dotKey ? `<i style="background:${projectColor(dotKey)}"></i>` : '';
     return `<button class="chip proj catchip${active ? ' active' : ''}" data-catfilter="${esc(filter)}">${dot}${esc(label)} <span class="dim">${count}</span></button>`;
   };
-  return `<div class="chips" data-catchips>${chip('all', 'All', reports.length, '', true)}${present
+  return `<div class="chips" data-catchips>${chip('all', 'All', reports.length, '', true)}${
+    pinned ? chip('pinned', '📌 Pinned', pinned, '', false) : ''
+  }${present
     .map((category) =>
       chip(
         category,
@@ -350,91 +361,93 @@ const reportChips = (reports: ReportRef[]): string => {
     .join('')}</div>`;
 };
 
-const REPORT_CATEGORY_ORDER = ['briefings', 'plans', 'radar', 'api', 'reviews'] as const;
+const REPORT_CATEGORY_ORDER = ['briefings', 'plans', 'radar', 'api', 'reviews', 'helpdesk', 'slack'] as const;
 
 /** Dot hue per category — keyed to a representative row chip so the filter and
  *  the list share colors. Briefings uses the briefing skill's hue. */
 const CATEGORY_DOT: Record<string, string> = {
   briefings: 'briefing',
   plans: 'plans',
-  radar: 'focus',
+  radar: 'attention',
   api: 'api-collections',
-  reviews: 'engineer'
+  reviews: 'engineer',
+  helpdesk: 'helpdesk',
+  slack: 'slack'
 };
 
-// ── focus (Today) ─────────────────────────────────────────────────────
+// ── attention (Today) ─────────────────────────────────────────────────────
 
-/** Today → Focus: the focus page's own lanes, restyled under `.focusview`, with the project chips. */
-const focusTab = (snap: StatusSnapshot): string => {
-  const { focus } = snap;
+/** Today → Attention: the attention page's own lanes, restyled under `.attentionview`, with the project chips. */
+const attentionTab = (snap: StatusSnapshot): string => {
+  const { attention } = snap;
   const tasks = [
-    ...focus.lanes.today,
-    ...focus.lanes.carried,
-    ...focus.dueUnplanned,
-    ...focus.lanes.week,
-    ...focus.lanes.month,
-    ...focus.lanes.later,
-    ...focus.unplanned
+    ...attention.lanes.today,
+    ...attention.lanes.carried,
+    ...attention.dueUnplanned,
+    ...attention.lanes.week,
+    ...attention.lanes.month,
+    ...attention.lanes.later,
+    ...attention.unplanned
   ];
-  return `<div data-filterbox>${filterInput('filter focus…')}${projectFilterChips(tasks)}<div class="focusview"><div class="lanes">${renderFocusLanes(focus)}</div></div></div>`;
+  return `<div data-filterbox>${filterInput('filter tasks…')}${projectFilterChips(tasks, snap.projectHues)}<div class="attentionview"><div class="lanes">${renderAttentionLanes(attention)}</div></div></div>`;
 };
 
-/** Today's header: the day as focus sees it, each tile opening the Focus tab. */
-const focusStats = (snap: StatusSnapshot): string => {
-  const { focus } = snap;
-  const weekTotal = focus.planned.week.open.length + focus.planned.week.done.length;
-  const slipped = focus.roadmap.milestones.filter((milestone) => milestone.state === 'slipped').length;
-  const gaps = focus.roadmap.milestones.filter((milestone) => milestone.gap).length;
-  const waiting = focus.snapshot?.groups.reduce((total, group) => total + group.items.length, 0) ?? 0;
-  const oldest = focus.lanes.carried.map((task) => task.horizon).sort()[0];
-  const earliestDue = focus.dueUnplanned.map((task) => task.due).sort()[0];
-  const nav = (section: string) => `today/focus/focus-${section}`;
+/** Today's header: the day as attention sees it, each tile opening the Attention tab. */
+const attentionStats = (snap: StatusSnapshot): string => {
+  const { attention } = snap;
+  const weekTotal = attention.planned.week.open.length + attention.planned.week.done.length;
+  const slipped = attention.roadmap.milestones.filter((milestone) => milestone.state === 'slipped').length;
+  const gaps = attention.roadmap.milestones.filter((milestone) => milestone.gap).length;
+  const waiting = attention.snapshot?.groups.reduce((total, group) => total + group.items.length, 0) ?? 0;
+  const oldest = attention.lanes.carried.map((task) => task.horizon).sort()[0];
+  const earliestDue = attention.dueUnplanned.map((task) => task.due).sort()[0];
+  const nav = (section: string) => `today/attention/attention-${section}`;
   return statStrip([
     {
-      num: `${focus.lanes.today.length}/3`,
-      count: focus.lanes.today.length + focus.done.today.length,
+      num: `${attention.lanes.today.length}/3`,
+      count: attention.lanes.today.length + attention.done.today.length,
       label: 'today',
-      tone: focus.lanes.today.length ? 'good' : 'warn',
-      caption: focus.done.today.length
-        ? `${focus.done.today.length} done`
-        : focus.lanes.today.length
+      tone: attention.lanes.today.length ? 'good' : 'warn',
+      caption: attention.done.today.length
+        ? `${attention.done.today.length} done`
+        : attention.lanes.today.length
           ? 'planned'
           : 'not planned yet',
       nav: nav('today')
     },
     {
-      num: focus.lanes.carried.length,
+      num: attention.lanes.carried.length,
       label: 'carried over',
-      tone: focus.lanes.carried.length ? 'warn' : '',
+      tone: attention.lanes.carried.length ? 'warn' : '',
       caption: oldest ? `oldest from ${horizonLabel(oldest)}` : 'none',
       nav: nav('carried')
     },
     {
-      num: focus.dueUnplanned.length,
+      num: attention.dueUnplanned.length,
       label: 'due, not planned',
-      tone: focus.dueUnplanned.length ? 'bad' : '',
-      caption: earliestDue ? dueLabel(earliestDue, focus.today).text : 'none',
+      tone: attention.dueUnplanned.length ? 'bad' : '',
+      caption: earliestDue ? dueLabel(earliestDue, attention.today).text : 'none',
       nav: nav('due')
     },
     {
-      num: `${focus.planned.week.done.length}/${weekTotal}`,
+      num: `${attention.planned.week.done.length}/${weekTotal}`,
       count: weekTotal,
       label: 'this week',
-      caption: `${focus.weekGoals.length} goal${focus.weekGoals.length === 1 ? '' : 's'}`,
+      caption: `${attention.weekGoals.length} goal${attention.weekGoals.length === 1 ? '' : 's'}`,
       nav: nav('week')
     },
     {
-      num: focus.roadmap.milestones.length,
+      num: attention.roadmap.milestones.length,
       label: 'milestones',
       tone: slipped ? 'warn' : '',
       caption: slipped ? `${slipped} slipped` : gaps ? `${gaps} with no task` : 'all moving',
       nav: nav('roadmap')
     },
     {
-      num: focus.snapshot ? waiting : '—',
+      num: attention.snapshot ? waiting : '—',
       label: 'waiting on you',
       tone: waiting ? 'warn' : '',
-      caption: focus.queuePulled ? `pulled ${focus.queuePulled.day || focus.queuePulled.time}` : 'not pulled yet',
+      caption: attention.queuePulled ? `pulled ${attention.queuePulled.day || attention.queuePulled.time}` : 'not pulled yet',
       nav: nav('queue')
     }
   ]);
@@ -529,9 +542,9 @@ const pageToday = (snap: StatusSnapshot): string => {
     'today',
     `Good ${part}${name} <span class="accent">✨</span>`,
     `${snap.runtime.date} · here's where everything stands.`,
-    focusStats(snap) +
+    attentionStats(snap) +
       subTabs([
-        { id: 'focus', label: 'Focus', body: focusTab(snap) },
+        { id: 'attention', label: 'Attention', body: attentionTab(snap) },
         { id: 'activity', label: `Ongoing · ${activityCount}`, body: activity },
         { id: 'goals', label: 'Goals', body: section('Goals', 'from projects/TASKS.md', goalsBody) },
         {
@@ -545,7 +558,7 @@ const pageToday = (snap: StatusSnapshot): string => {
 
 /** Hermes-style project card: header row + progress, expands to its tasks. */
 const projectCard = (load: ProjectLoad, snap: StatusSnapshot): string => {
-  const color = projectColor(load.project);
+  const color = projectColor(load.project, snap.projectHues);
   const finished = load.done;
   const denominator = load.total + finished || 1;
   const pct = Math.round((finished / denominator) * 100);
@@ -566,18 +579,24 @@ const projectCard = (load: ProjectLoad, snap: StatusSnapshot): string => {
   ]
     .filter(Boolean)
     .join('<span class="dim"> · </span>');
-  // Through the opener app like every other link on the card: a relative
-  // in-frame href is swallowed by Obsidian's HTML viewer.
-  const pageRow = (path: string, icon: string, label: string): string =>
-    path
-      ? `<div class="row" data-row><span style="flex:none">${icon}</span><span class="grow">${mdLink(snap, path, label)}</span></div>`
-      : '';
-  const pageRows = pageRow(load.roadmap, '🧭', 'Project roadmap') + pageRow(load.focus, '🎯', 'Project focus');
+  // On the card's first line so they show without expanding, and through the opener app like every
+  // other link: a relative in-frame href is swallowed by Obsidian's HTML viewer.
+  const pageLink = (path: string, icon: string, label: string): string =>
+    path ? `<span class="proj-link">${icon} ${mdLink(snap, path, label)}</span>` : '';
+  const pageLinks = pageLink(load.roadmap, '🗺️', 'Roadmap') + pageLink(load.attention, '🎯', 'Attention');
+  const pinCount = load.pins.length
+    ? `<span class="proj-link dim" title="Pinned in the README">📌 ${load.pins.length}</span>`
+    : '';
+  const pinRows = load.pins.length
+    ? `<h3 class="group">📌 Pinned · ${load.pins.length}</h3>${load.pins
+        .map((pin) => pinRow(pin.icon, mdLink(snap, pin.path, pin.title)))
+        .join('')}`
+    : '';
   return `<details class="projcard" data-row><summary>
-<div class="proj-head"><span class="proj-dot" style="background:${color}"></span><span class="proj-name">${esc(load.project)}</span><span class="proj-counts">${counts || '<span class="dim">quiet</span>'}</span><span class="dim proj-meta">updated ${esc(relTime(load.updatedAt ? `${load.updatedAt}T00:00:00` : null))}</span></div>
+<div class="proj-head"><span class="proj-dot" style="background:${color}"></span><span class="proj-name">${esc(load.project)}</span><span class="proj-counts">${counts || '<span class="dim">quiet</span>'}</span>${pageLinks}${pinCount}<span class="dim proj-meta">updated ${esc(relTime(load.updatedAt ? `${load.updatedAt}T00:00:00` : null))}</span></div>
 ${load.description ? `<div class="proj-desc">${esc(truncate(load.description, 160))}</div>` : ''}
 <div class="proj-progress"><span class="dim nowrap">☑ ${finished} / ${denominator}</span><div class="track"><span style="width:${pct}%;background:${color}"></span></div><span class="dim nowrap">${pct}%</span></div>
-</summary><div class="proj-tasks">${pageRows}${taskRows}</div></details>`;
+</summary><div class="proj-tasks">${pinRows}${taskRows}</div></details>`;
 };
 
 const pageTasks = (snap: StatusSnapshot): string => {
@@ -599,7 +618,7 @@ const pageTasks = (snap: StatusSnapshot): string => {
     const key = dueBucket(ref);
     groups.set(key, [...(groups.get(key) ?? []), ref]);
   }
-  const agenda = `<div data-filterbox>${filterInput('filter tasks…')}${projectFilterChips(tasks.queue)}${[
+  const agenda = `<div data-filterbox>${filterInput('filter tasks…')}${projectFilterChips(tasks.queue, snap.projectHues)}${[
     taskGroup(
       '▶ In flight',
       [...tasks.activeList].sort((left, right) => (left.due || '9999').localeCompare(right.due || '9999')),
@@ -625,18 +644,15 @@ const pageTasks = (snap: StatusSnapshot): string => {
       ref.id
     )}</span><span class="grow dim">${esc(
       ref.blockedBy || `depends on ${ref.dependsOn.join(', ') || '?'}`
-    )}</span>${projChip(ref.project)}</div>`;
-  const attentionBody =
+    )}</span>${projChip(ref.project, snap.projectHues)}</div>`;
+  const stuckBody =
     (blocked.length
-      ? `<h3 class="group" id="attention-blocked">⛔ Blocked · ${blocked.length}</h3>${blocked.map(blockedRow).join('')}`
+      ? `<h3 class="group" id="stuck-blocked">⛔ Blocked · ${blocked.length}</h3>${blocked.map(blockedRow).join('')}`
       : '') +
     (tasks.staleList.length
-      ? `<h3 class="group" id="attention-stale">🍂 Going stale · ${tasks.stale}</h3>${tasks.staleList.map((ref) => taskRow(ref, snap)).join('')}`
+      ? `<h3 class="group" id="stuck-stale">🍂 Going stale · ${tasks.stale}</h3>${tasks.staleList.map((ref) => taskRow(ref, snap)).join('')}`
       : '');
-  const attention = `<div data-filterbox>${filterInput('filter tasks…')}${projectFilterChips([
-    ...blocked,
-    ...tasks.staleList
-  ])}${attentionBody || hint('Nothing blocked, nothing going stale. All clear.')}</div>`;
+  const stuck = `<div data-filterbox>${filterInput('filter tasks…')}${projectFilterChips([...blocked, ...tasks.staleList], snap.projectHues)}${stuckBody || hint('Nothing blocked, nothing going stale. All clear.')}</div>`;
 
   // Counted from the agenda's own buckets, so a tile's number is what its group lists
   // plus the in-flight tasks that share its deadline.
@@ -683,14 +699,14 @@ const pageTasks = (snap: StatusSnapshot): string => {
       num: blocked.length,
       label: 'blocked',
       tone: blocked.length ? 'bad' : '',
-      nav: 'tasks/attention/attention-blocked'
+      nav: 'tasks/stuck/stuck-blocked'
     },
     {
       num: tasks.stale,
       label: 'going stale',
       tone: tasks.stale ? 'warn' : '',
       caption: 'no update in 7d',
-      nav: 'tasks/attention/attention-stale'
+      nav: 'tasks/stuck/stuck-stale'
     }
   ]);
 
@@ -701,7 +717,7 @@ const pageTasks = (snap: StatusSnapshot): string => {
     stats +
       subTabs([
         { id: 'agenda', label: 'Agenda', body: agenda },
-        { id: 'attention', label: `Needs attention · ${blocked.length + tasks.stale}`, body: attention }
+        { id: 'stuck', label: `Blocked · stale · ${blocked.length + tasks.stale}`, body: stuck }
       ])
   );
 };
@@ -722,7 +738,7 @@ const projectStats = (snap: StatusSnapshot): string => {
       label: 'with blockers',
       tone: stuck ? 'bad' : '',
       caption: 'a blocked task',
-      nav: 'tasks/attention/attention-blocked'
+      nav: 'tasks/stuck/stuck-blocked'
     },
     { num: quiet, label: 'quiet', caption: 'no live tasks' },
     { num: all ? `${Math.round((done / all) * 100)}%` : '—', label: 'done overall', caption: `${done} of ${all} tasks` }
@@ -872,7 +888,7 @@ const radarTab = (snap: StatusSnapshot): string => {
   const latest: RadarLatest | null = snap.radarLatest;
   const plugin = snap.runtime.pluginName;
   if (!latest) {
-    return hint(`No radar captured yet — run /${plugin}:focus where-am-i (or a sync) to snapshot your sessions.`);
+    return hint(`No radar captured yet — run /${plugin}:attention checkpoint all (or a sync) to snapshot your sessions.`);
   }
   const radarCount = snap.reports.filter((report) => report.category === 'radar').length;
   // Footer below the divider: the digest's stats line, then the radar-count note.
@@ -1057,6 +1073,14 @@ const pageReports = (snap: StatusSnapshot): string => {
         `<h3 class="group date">${esc(date || 'undated')}</h3>${reports.map((report) => reportRow(report, snap)).join('')}`
     )
     .join('');
+  // Pins lead the page as their own group, so the Pinned chip shows every pin, not only those in the latest reports.
+  const pinRows = [
+    ...snap.pinned.map((pin) => pinRow(pin.icon, mdLinkAbs(snap, pin.href, pin.title))),
+    ...snap.tasks.byProject.flatMap((load) =>
+      load.pins.map((pin) => pinRow(pin.icon, mdLink(snap, pin.path, pin.title), projChip(load.project, snap.projectHues)))
+    )
+  ];
+  const pinned = pinRows.length ? `<h3 class="group">📌 Pinned</h3>${pinRows.join('')}` : '';
   const note =
     snap.reportsTotal > snap.reports.length
       ? `<div class="dim" style="margin-top:10px">Showing latest ${snap.reports.length} of ${snap.reportsTotal} — full log in ${mdLink(snap, 'reports/index.md', 'reports/index.md')}</div>`
@@ -1065,8 +1089,8 @@ const pageReports = (snap: StatusSnapshot): string => {
     'reports',
     'Reports',
     `Briefings, plans, and audits ${snap.persona.name} has produced. Click any title to open it.`,
-    snap.reports.length
-      ? `<div data-filterbox>${filterInput('filter reports…')}${reportChips(snap.reports)}${groups}</div>${note}`
+    snap.reports.length || pinRows.length
+      ? `<div data-filterbox>${filterInput('filter reports…')}${reportChips(snap.reports, pinRows.length)}${pinned}${groups}</div>${note}`
       : hint('No reports yet — briefings, plans, and radars will land here.')
   );
 };
@@ -1199,8 +1223,8 @@ const cheatsheet = (plugin: string): Array<{ when: string; say: string; what: st
   },
   {
     when: 'Feeling lost',
-    say: `/${plugin}:focus where-am-i`,
-    what: 'Radar of your recent sessions — what each was about, where it left off, how to resume it.'
+    say: `/${plugin}:attention checkpoint all`,
+    what: 'A checklist for each recent session — what got done, where it stands, what waits on you, how to resume it.'
   },
   {
     when: 'After a busy day',
@@ -1233,6 +1257,16 @@ const cheatsheet = (plugin: string): Array<{ when: string; say: string; what: st
     what: 'Saved to the inbox at once, with no reply to wait for (Claude Code; `/lesson <text>` does the same for a correction).'
   },
   {
+    when: 'Line up the next ask',
+    say: '/queue <prompt>',
+    what: 'Sent once the current task ends, one per turn, never mid-task (Claude Code; `/queue clear` drops the rest).'
+  },
+  {
+    when: 'Find what this session made',
+    say: '/reports',
+    what: 'The reports and project pages this conversation wrote, in a row above the prompt (Claude Code; `/reports attach <path>` adds any file).'
+  },
+  {
     when: 'File work',
     say: '“create a task in <project>: …”',
     what: 'New task file with id, priority, and due date; shows up here and in TASKS.md.'
@@ -1241,6 +1275,11 @@ const cheatsheet = (plugin: string): Array<{ when: string; say: string; what: st
     when: 'Taxes and receipts',
     say: `/${plugin}:tax <what’s due | receipt | close | help>`,
     what: 'Tax deadlines as dated tasks, receipts filed to the ledger, monthly close for the accountant; nothing is filed or paid without you.'
+  },
+  {
+    when: 'Support queue',
+    say: `/${plugin}:helpdesk pulse`,
+    what: 'Open tickets ranked, patterns across them and tickets to raise, saved to reports/helpdesk/; replies are drafted as private notes, never sent.'
   },
   { when: 'Grab a page', say: '“screenshot https://…”', what: 'Headless-browser PNG into reports/captures/.' },
   {
@@ -1278,7 +1317,7 @@ const cheatsheet = (plugin: string): Array<{ when: string; say: string; what: st
 // Per-event explanations for the Reflexes tab — these hooks are how the agent
 // persists across sessions, so each one is worth spelling out.
 const reflexTips = (agent: string): Record<string, string> => ({
-  SessionStart: `Fires when a session starts. Injects today’s date, the tail of your last session, today’s reports, and recent git activity — so ${agent} wakes up with continuity instead of a blank slate.`,
+  SessionStart: `Fires when a session starts. Injects today’s date, the tail of your last session, today’s reports, the reports you pinned, recent git activity, and a warning when the home needs an upgrade or a fix — so ${agent} wakes up with continuity instead of a blank slate.`,
   SessionEnd:
     'Fires when a session ends. Captures the full transcript to `knowledge/raw/sessions/YYYY-MM-DD.md`. This is how every session is saved — later compiled into long-term memory.',
   PreCompact:
@@ -1632,14 +1671,19 @@ const buildContextBody = (snap: StatusSnapshot): string => {
     ];
   });
 
-  const manifestRows = context.dynamic.entries.map((entry) => {
-    const { icon, cls } = MANIFEST_ICON[entry.status];
-    return [
-      `<span class="${cls}">${icon}</span>`,
-      esc(entry.label),
-      `<span class="dim">${esc(humanBytes(entry.bytes))}</span>`
-    ];
-  });
+  // The date leads every injection but isn't a manifest entry, which the terminal banner also prints.
+  const dateRow = ['<span class="good">✓</span>', `today's date <span class="dim">${esc(context.dynamic.date)}</span>`, ''];
+  const manifestRows = [
+    dateRow,
+    ...context.dynamic.entries.map((entry) => {
+      const { icon, cls } = MANIFEST_ICON[entry.status];
+      return [
+        `<span class="${cls}">${icon}</span>`,
+        `${esc(entry.label)}${entry.note ? ` <span class="dim">${esc(entry.note)}</span>` : ''}`,
+        `<span class="dim">${esc(humanBytes(entry.bytes))}</span>`
+      ];
+    })
+  ];
 
   return [
     section(
@@ -1723,29 +1767,27 @@ const logTail = (tail: string): string => {
 };
 
 // Explanations for the agent's own env vars + the harness knobs init seeds —
-// shown as an info tooltip beside the key in the Environment table. Keyed by
-// the shared AGENT_* names; `envKeyTip` maps a per-agent override (KEVIN_*,
-// SCOUT_*, …) onto the same tip.
+// shown as an info tooltip beside the key in the Environment table.
 const ENV_KEY_TIPS: Record<string, string> = {
-  AGENT_HOME: `The agent home directory — the root of the knowledge tree, projects, and reports. The MCP server resolves every path from here. Defaults to the directory you launch Claude from; if you ever start Claude from elsewhere, set this agent's own spelling (${agentKeyName('HOME')}) in \`~/.claude/settings.json\` — a machine-wide AGENT_HOME would point every agent at the same home.`,
+  AGENT_HOME: `The agent home directory — the root of the knowledge tree, projects, and reports. The MCP server resolves every path from here. Defaults to the directory you launch Claude from; set it in \`~/.claude/settings.json\` only on a machine with exactly one agent home, since a machine-wide value points every agent at the same home.`,
   CLAUDE_CODE_NO_FLICKER:
     'Renders the prompt without the flicker-prone redraw. Upside: you can click anywhere in the prompt input box to move the cursor. Trade-off: to highlight/select text in Claude’s responses you have to hold Shift while dragging.',
   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:
-    'Turns off non-essential network traffic (telemetry, auto-update pings, etc.) — keeps Claude Code quiet on the wire.',
+    'Turns off all non-essential traffic, which also hides /design and artifacts and blocks Remote Control and auto-updates. The agent no longer sets it: upgrade removes it from the home, and the four narrower opt-outs below keep the privacy.',
+  DISABLE_TELEMETRY:
+    'No usage metrics to Anthropic (they never carry code, prompts or file paths). Also turns off feature flags, so auto mode needs an explicit defaultMode.',
+  DISABLE_ERROR_REPORTING: 'No crash reports from Claude Code itself.',
+  DISABLE_FEEDBACK_COMMAND: 'Turns off /feedback, /bug and /share, which upload the session transcript.',
+  CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY:
+    'No “How is Claude doing?” survey, and no offer to share the transcript after it.',
   ANTHROPIC_DEFAULT_HAIKU_MODEL:
     'Remaps the lightweight “Haiku” tier the harness uses for small background tasks to a more capable model, so quick auxiliary calls aren’t under-powered.',
-  AGENT_CODE_PATH: `Absolute path to your primary codebase. Used by the setup-worktree skill and exposed as \`$${agentKeyName('CODE_PATH')}\`.`,
-  AGENT_GIT_REPOS: `Comma-separated repo paths whose recent git activity shows up in the SessionStart briefing. Defaults to \`${agentKeyName('CODE_PATH')}\`; append more with \`,/path/to/other/repo\`.`,
+  AGENT_CODE_PATH: `Absolute path to your primary codebase. Used by the setup-worktree skill and exposed as \`$AGENT_CODE_PATH\`.`,
+  AGENT_GIT_REPOS: `Comma-separated repo paths whose recent git activity shows up in the SessionStart briefing. Defaults to \`AGENT_CODE_PATH\`; append more with \`,/path/to/other/repo\`.`,
   AGENT_KNOWLEDGE: 'Override for where the `knowledge/` tree lives, if you keep it outside the home directory.',
   AGENT_PROJECTS: 'Override for where the `projects/` tree lives, if you keep it outside the home directory.'
 };
 
-/** Tip for an env key, matching this agent's override spelling to its `AGENT_*` tip. */
-const envKeyTip = (key: string): string | undefined => {
-  const prefix = agentEnvPrefix();
-  const canonical = prefix && key.startsWith(prefix) ? `AGENT_${key.slice(prefix.length)}` : key;
-  return ENV_KEY_TIPS[canonical];
-};
 
 const pageSystem = (snap: StatusSnapshot): string => {
   const { settings, logs } = snap;
@@ -1754,7 +1796,7 @@ const pageSystem = (snap: StatusSnapshot): string => {
   // secrets and plain values render as text; an empty value (e.g. AGENT_HOME
   // when unset) shows a dim "not set". Known keys carry an info tooltip.
   const envRows = settings.env.map((entry) => {
-    const tip = envKeyTip(entry.key);
+    const tip = ENV_KEY_TIPS[entry.key];
     return [
       `<span class="nowrap">${esc(entry.key)}</span>${tip ? infoTip(tip) : ''}`,
       entry.value === ''
@@ -1943,7 +1985,7 @@ const pageStatus = (snap: StatusSnapshot): string => {
       nav: 'brain/context'
     },
     { num: health.malformedTasks, label: 'unreadable tasks', tone: health.malformedTasks ? 'bad' : 'good' },
-    { num: tasks.stale, label: 'stale', caption: 'info only', nav: 'tasks/attention/attention-stale' }
+    { num: tasks.stale, label: 'stale', caption: 'info only', nav: 'tasks/stuck/stuck-stale' }
   ]);
 
   const malformedBody =
@@ -1992,7 +2034,7 @@ const pageStatus = (snap: StatusSnapshot): string => {
   const staleBody =
     hint('Tasks not closed and untouched for 7+ days. Informational only — it never turns the badge amber.') +
     (tasks.stale
-      ? `<div class="row"><span class="dim" style="flex:none">●</span><span class="grow">${tasks.stale} task(s) going stale</span>${navLink('tasks/attention', 'review them')}</div>`
+      ? `<div class="row"><span class="dim" style="flex:none">●</span><span class="grow">${tasks.stale} task(s) going stale</span>${navLink('tasks/stuck', 'review them')}</div>`
       : clearRow('Nothing rotting.'));
 
   const issueCount = [
@@ -2027,7 +2069,7 @@ const pageStatus = (snap: StatusSnapshot): string => {
 const sidebarBanner = (snap: StatusSnapshot): string =>
   [
     `<pre class="wordmark">${esc(BANNER_LINES.join('\n'))}</pre>`,
-    `<div class="tagline">${esc(BANNER_TAG)} <span class="ver">v${esc(snap.runtime.version)}</span></div>`,
+    `<div class="tagline">${esc(bannerTag(snap.persona.name, snap.persona.emoji))} <span class="ver">v${esc(snap.runtime.version)}</span></div>`,
     `<div class="dateline">${pathLink(snap.runtime.home)}</div>`
   ].join('\n');
 
@@ -2039,7 +2081,8 @@ const sidebarNav = (snap: StatusSnapshot): string =>
     })
     .join('\n');
 
-/** Convention-discovered sub-dashboards, grouped under a divider with an ↗ so
+/** A sidebar group of outbound links (convention-discovered surfaces, pinned
+ *  reports) under a divider with an ↗ so
  *  navigating away is never a surprise. appTab entries (the roadmap) go
  *  through the markdownUrl app template — a new Obsidian tab, the same
  *  mechanism as every markdown link. The rest are data-href rows navigated
@@ -2048,11 +2091,11 @@ const sidebarNav = (snap: StatusSnapshot): string =>
  *  swallowed, window.open blocked, and window.top.location silently no-ops —
  *  so no fallback chains, a silent no-op first hop short-circuits the working
  *  call). Empty renders nothing. */
-const sidebarSurfaces = (snap: StatusSnapshot): string => {
-  if (snap.surfaces.length === 0) {
+const sidebarLinks = (snap: StatusSnapshot, label: string, links: SurfaceLink[]): string => {
+  if (links.length === 0) {
     return '';
   }
-  const items = snap.surfaces
+  const items = links
     .map((surface) => {
       const inner = `<span class="ico">${esc(surface.icon)}</span>${esc(surface.title)}<span class="out">↗</span>`;
       return surface.appTab
@@ -2060,7 +2103,7 @@ const sidebarSurfaces = (snap: StatusSnapshot): string => {
         : `<div class="nav-item" data-href="${esc(surface.href)}">${inner}</div>`;
     })
     .join('\n');
-  return `\n<div class="nav-group">Surfaces</div>\n${items}`;
+  return `\n<div class="nav-group">${label}</div>\n${items}`;
 };
 
 /** Sidebar health badge — green "all nominal" or amber with the issue list.
@@ -2150,15 +2193,16 @@ export const renderDashboardHtml = (snap: StatusSnapshot): string => {
   return fill(TEMPLATE, {
     TITLE: esc(`${snap.persona.name} · Agent OS`),
     EMOJI: esc(snap.persona.emoji || '🤖'),
-    FOCUS_CSS,
+    ATTENTION_CSS,
+    THEME: THEME_BLOCK,
     GENERATED_AT: esc(snap.runtime.generatedAt),
     LAST_SYNC: esc(snap.runtime.lastSync),
     SYNC_CMD: esc(syncCmd),
     BANNER: sidebarBanner(snap),
-    NAV: sidebarNav(snap) + sidebarSurfaces(snap),
+    NAV: sidebarNav(snap) + sidebarLinks(snap, 'Surfaces', snap.surfaces) + sidebarLinks(snap, 'Pinned', snap.pinned),
     SIDEFOOT: sidebarFoot(snap),
     PAGES: PAGES.map((item) => PAGE_BUILDERS[item.id](snap)).join('\n'),
     FOOTER: footer,
-    DATA: jsonBlock('focus-data', focusData(snap.focus), 'FOCUS')
+    DATA: jsonBlock('attention-data', attentionData(snap.attention), 'ATTENTION')
   });
 };
