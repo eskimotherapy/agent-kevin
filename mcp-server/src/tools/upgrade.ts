@@ -16,19 +16,17 @@
  * bun's cache.
  */
 import { FOLDERS, PLUGIN_NAME } from '@/config';
+import { callSignal } from '@/shared/call-signal';
+import { runGroup } from '@/shared/process-group';
 import { defineTool, type ToolDef } from '@/shared/types';
-import { execFile, spawnSync } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
-import { promisify } from 'node:util';
 import { z } from 'zod';
 
 const SEMVER_RE = /^\d+\.\d+\.\d+$/;
 const SCRIPT_TIMEOUT_MS = 120_000;
 const INSTALL_TIMEOUT_MS = 600_000;
 const OUTPUT_TAIL = 2000;
-
-const execFileAsync = promisify(execFile);
 
 const realpathOrNull = (path: string): string | null => {
   try {
@@ -68,41 +66,24 @@ interface InstallResult {
  * Uses the bun running this server. Async, so the server keeps answering while the
  * postinstall downloads Chromium.
  */
-export const installDeps = async (dir: string): Promise<InstallResult> => {
-  try {
-    const { stdout, stderr } = await execFileAsync(process.execPath, ['install'], {
-      cwd: dir,
-      timeout: INSTALL_TIMEOUT_MS,
-      maxBuffer: 16 * 1024 * 1024
-    });
-    return {
-      ok: true,
-      dir,
-      exitCode: 0,
-      stdout: stdout.slice(-OUTPUT_TAIL),
-      stderr: stderr.slice(-OUTPUT_TAIL),
-      message: 'bun install completed.'
-    };
-  } catch (error) {
-    const failure = error as {
-      code?: number | string;
-      killed?: boolean;
-      stdout?: string;
-      stderr?: string;
-      message?: string;
-    };
-    const exitCode = typeof failure.code === 'number' ? failure.code : -1;
-    return {
-      ok: false,
-      dir,
-      exitCode,
-      stdout: (failure.stdout ?? '').slice(-OUTPUT_TAIL),
-      stderr: (failure.stderr || failure.message || String(error)).slice(-OUTPUT_TAIL),
-      message: failure.killed
+export const installDeps = async (dir: string, signal?: AbortSignal): Promise<InstallResult> => {
+  const result = await runGroup([process.execPath, 'install'], { cwd: dir, timeoutMs: INSTALL_TIMEOUT_MS, signal });
+  const ok = result.exitCode === 0 && !result.stopped;
+  return {
+    ok,
+    dir,
+    exitCode: result.exitCode ?? -1,
+    stdout: result.stdout.slice(-OUTPUT_TAIL),
+    stderr: result.stderr.slice(-OUTPUT_TAIL),
+    message:
+      result.stopped === 'timeout'
         ? `bun install timed out after ${INSTALL_TIMEOUT_MS / 60_000} minutes.`
-        : `bun install failed (exit ${exitCode}).`
-    };
-  }
+        : result.stopped === 'cancel'
+          ? 'bun install was cancelled.'
+          : ok
+            ? 'bun install completed.'
+            : `bun install failed (exit ${result.exitCode}).`
+  };
 };
 
 /**
@@ -184,7 +165,7 @@ export const tools: ToolDef[] = [
             message: `Install refused: pluginRoot must be this server's plugin root (${FOLDERS.ROOT}) or a sibling version folder of it.`
           };
         }
-        return installDeps(join(root, 'mcp-server'));
+        return installDeps(join(root, 'mcp-server'), callSignal());
       }
       if (version === undefined) {
         return { ok: false, found: false, version: '', message: 'Pass a version, or install: true with pluginRoot.' };
@@ -207,7 +188,7 @@ export const tools: ToolDef[] = [
         };
       }
 
-      const proc = spawnSync(process.execPath, [scriptPath], {
+      const proc = await runGroup([process.execPath, scriptPath], {
         cwd: FOLDERS.HOME,
         env: {
           ...process.env,
@@ -215,14 +196,14 @@ export const tools: ToolDef[] = [
           AGENT_PLUGIN_ROOT: FOLDERS.ROOT,
           AGENT_UPGRADE_OPTIONS: JSON.stringify(options ?? {})
         },
-        encoding: 'utf-8',
-        timeout: SCRIPT_TIMEOUT_MS
+        // No cancel: a migration stopped halfway leaves the home half-migrated.
+        timeoutMs: SCRIPT_TIMEOUT_MS
       });
 
-      const stdout = proc.stdout ?? '';
-      const stderr = (proc.stderr ?? '').slice(-OUTPUT_TAIL);
-      const exitCode = proc.status ?? -1;
-      const ok = exitCode === 0;
+      const stdout = proc.stdout;
+      const stderr = proc.stderr.slice(-OUTPUT_TAIL);
+      const exitCode = proc.exitCode ?? -1;
+      const ok = exitCode === 0 && !proc.stopped;
       return {
         ok,
         found: true,
@@ -231,7 +212,11 @@ export const tools: ToolDef[] = [
         report: parseReport(stdout),
         stdout: stdout.slice(-OUTPUT_TAIL),
         stderr,
-        message: ok ? `Migration ${version} completed.` : `Migration ${version} failed (exit ${exitCode}).`
+        message: ok
+          ? `Migration ${version} completed.`
+          : proc.stopped
+            ? `Migration ${version} timed out after ${SCRIPT_TIMEOUT_MS / 1_000} s.`
+            : `Migration ${version} failed (exit ${exitCode}).`
       };
     }
   })

@@ -168,6 +168,8 @@ Interpret (mirrors the upgrade skill's guards, nudge-only — no semver math nee
 - **`baseline == installed`** → current; say nothing.
 - **`baseline != installed`** → surface `Plugin vINSTALLED installed · home migrated to vBASELINE — run /upgrade`.
 
+**Also offer the move to agentlayer**, the plugin that replaces this one. When `$DATA_DIR/version.json` has no `"movedTo"` and the upgrade check above says current, surface one `→ Move` line and offer it in the closing interview. A home that has moved never gets here: its session start says where it went.
+
 **Also check planning + review cadence.** The calendar cadences (the goals skill's week, month and year playbooks, and self-review) are interactive interviews the operator runs with Kevin, never unattended. Sync's job here is to **notice when one is due and surface the nudge**, same as it does for a pending plugin upgrade; the closing interview (step 13) offers to run it. This step is read-only detection:
 
 ```bash
@@ -280,13 +282,13 @@ bun "${CLAUDE_PLUGIN_ROOT}/skills/sync/scripts/commit-brain.ts"
 
 The script is the guard, not the model: it commits **only** when the HOME repo is on `main`/`master` with **no remote configured** — a remoted brain is the operator's own push workflow, out of scope — and it never pushes or amends. Changes are grouped into ordered commits so history stays legible: `Sync: update knowledge` (the knowledge root + root identity files), `Sync: update projects`, `Sync: save reports`, `Sync: update state` (runtime dir, `.claude`, dashboards, plus any other tracked edit as catch-all). `.gitignore` still fences secrets. Untracked files outside those roots are never committed — they come back in `leftUncommitted` for the report; a stray scratch file shouldn't enter history silently. The guard matrix lives in `scripts/commit-brain.test.ts`.
 
-Read the JSON into the `💾 Brain` output line. `CLEAN` and the `SKIPPED_*` statuses are one neutral clause, never dressed up as problems. `NOT_A_REPO` means history is off (or its folder is gone, which its `detail` says), and `SKIPPED_NO_SNAPSHOT` means its setup stopped before the first snapshot (sync never makes that one): either way one neutral clause pointing at `/agent-kevin:history`, which finishes it. `SKIPPED_LINK_MISSING` means a synced folder deleted the home's one-line `.git` link: one clause saying the next session start or `/agent-kevin:history` restores it. `SKIPPED_OTHER_HOME` means this folder's link points at another folder's history (a copied home): surface its `detail` and never commit around it. `COMMIT_BLOCKED` means git couldn't write the repo — surface its `detail`, which carries the likely fix (history kept outside the folder needs its grants, which the history skill records); don't hand-run git to force the commit through. The closing interview's own task mutations (step 13) land in the next sync's opening snapshot — that's fine.
+Read the JSON into the `💾 Brain` output line. `CLEAN` and the `SKIPPED_*` statuses are one neutral clause, never dressed up as problems. `NOT_A_REPO` means history is off (or its folder is gone, which its `detail` says), and `SKIPPED_NO_SNAPSHOT` means its setup stopped before the first snapshot (sync never makes that one): either way one neutral clause pointing at `/agent-kevin:history`, which finishes it. `SKIPPED_LINK_MISSING` means a synced folder deleted the home's one-line `.git` link: one clause saying the next session start or `/agent-kevin:history` restores it. `SKIPPED_OTHER_HOME` means this folder's link points at another folder's history (a copied home): surface its `detail` and never commit around it. `SKIPPED_MOVED` means `migrate` moved this home for the agentlayer plugin: stop the sync here, before compile or any other step, and tell the operator to open a session in the folder its `detail` names. `COMMIT_BLOCKED` means git couldn't write the repo — surface its `detail`, which carries the likely fix (history kept outside the folder needs its grants, which the history skill records); don't hand-run git to force the commit through. The closing interview's own task mutations (step 13) land in the next sync's opening snapshot — that's fine.
 
 ### 13. Closing interview — what's next (only when something's actionable)
 
 After the output block (see below), turn the surfaced backlog into a decision. **Gate first:** skip the interview entirely on a clean bill — no overdue/stale item flagged for action, no stalled task from the flywheel, no priority bump, no closed handed-off issue, no cadence due, no unmapped Slack channel, no pending upgrade, and an empty "Suggested next moves" list. The interview exists to act on what sync surfaced; with nothing surfaced, end on the output block (the `✅ Sync complete` one-liner) and stop.
 
-**Self-review first, on its own.** When step 6's cadence check listed a `self-review…` item, ask about it before anything else, in its own `AskUserQuestion`: "<label> is due (last run <lastRun, or never>; <the 🧹 Brain counts> waiting)", with **Run it now** · **Tomorrow** · **Skip this month**.
+**Self-review first, on its own.** When step 6's cadence check listed a `self-review…` item, ask about it before anything else, in its own `AskUserQuestion`: "<label> is due (last run <lastRun, or never>; <the 🧹 Brain counts> waiting)", with **Run it now** · **Tomorrow** · **Skip this month**. When only `self-review rules` is due, ask "<label> is due (last run <lastRun>); the brain pass ran <brainLastRun from `.state/review.json`>" without the Brain counts, so a review that just ran is never read as one that didn't.
 
 - **Run it now** → skip the rest of this interview: the review is the next move. Run self-review through the Skill tool (`agent-kevin:self-review` with the rest of `invoke` as its argument, e.g. `brain`). When `invoke` includes the brain pass (`self-review`, `self-review brain`), hand it the flywheel's stalled tasks, which it asks first. For `self-review rules`, which has no place for them, ask the stalled-task questions (3 and 4 below) in their own call and apply them before starting it.
 - **Tomorrow** → `bun "${CLAUDE_PLUGIN_ROOT}/skills/sync/scripts/review-defer.ts" tomorrow`. **Skip this month** → the same script with `skip`. Then continue with the interview below, unchanged.
@@ -311,6 +313,8 @@ Apply the stalled-task answers first, so nothing below can skip them. Then honor
 - **Queue as tasks** → for each pick: if it maps to an existing task, `task_thread` a note and bump priority/status as fitting; otherwise `task_create` one. Confirm each id/title back in one line, then stop.
 
 **Cadence and upgrade picks:** a due goals cadence picked with **Act now** runs through the Skill tool (`agent-kevin:goals` with the rest of `invoke` as its argument, e.g. `week interview`), a due `roadmap` runs `agent-kevin:roadmap` the same way, and **Queue as tasks** files it like any other pick. A tax close needs the operator's documents, a helpdesk routine (the reviews check included) reads untrusted ticket or review text, and `upgrade` chains sync itself, so sync invoking it would recurse: for those three, both answers collapse to the same thing — surface the exact slash command for the operator to type.
+
+**The move pick:** hand back `/agent-kevin:move` to run as its own step, whichever answer: it asks about every home on the machine and ends in commands for the operator's terminal, so it never runs inside sync.
 
 **The GitHub sweep pick:** **Act now** runs the engineer skill through the Skill tool (`agent-kevin:engineer` with `sweep`), which drafts the replies and posts nothing; **Queue as tasks** files it like any other pick.
 
@@ -370,6 +374,9 @@ One block, tight. Skip empty sections — don't pad.
 📅 Cadence (only when something is due — omit entirely when the cadence check returns [])
   - <label> due (last set <lastRun | never>) → /<invoke>
 
+→ Move (until this home has moved, and only once it is up to date)
+  - agentlayer is ready: /agent-kevin:move walks you through it, for every home on this machine
+
 ⬆️ Upgrade (only when drift detected — omit entirely when up to date)
   - <Plugin vINSTALLED installed · home migrated to vBASELINE — run /upgrade>
   - <or: Run /upgrade to enable update tracking>
@@ -386,6 +393,8 @@ If everything is clean: a one-liner is the right output.
 ```
 ✅ Sync complete — wiki healthy, <N> active tasks, nothing flagged.
 ```
+
+The move offer doesn't count as flagged: append ` → /agent-kevin:move when you're ready.` to the one-liner instead.
 
 A pending upgrade, a due cadence item or anything in `🔔 Slack` is "something flagged" — if any fired, don't use the clean one-liner; keep the `⬆️ Upgrade`, `📅 Cadence` and `🔔 Slack` lines so the nudge isn't swallowed:
 

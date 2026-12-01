@@ -6,7 +6,8 @@ import { HOME_MARKER_FILES, RUNTIME_DIR, pluginName } from '@/shared/naming';
 import { secretsReadBlocked } from '@/shared/sandbox-probe';
 import { installDeps, installRoot, tools } from '@/tools/upgrade';
 
-const runUpgrade = (version: string) => tools[0].handler({ version }) as Promise<Record<string, unknown>>;
+const runUpgrade = (version: string) =>
+  tools[0].handler({ version }) as Promise<Record<string, unknown>>;
 
 const home = mkdtempSync(join(tmpdir(), 'run-upgrade-'));
 const PRELOAD_HOME = process.env.AGENT_HOME;
@@ -44,13 +45,20 @@ describe('run_upgrade', () => {
   });
 
   test('takes a version or install, never both and never neither', async () => {
-    expect(await tools[0].handler({ version: '0.7.2', install: true })).toMatchObject({ ok: false });
+    expect(
+      await tools[0].handler({ version: '0.7.2', install: true })
+    ).toMatchObject({ ok: false });
     expect(await tools[0].handler({})).toMatchObject({ ok: false });
   });
 
   test('install needs a pluginRoot it accepts', async () => {
-    expect(await tools[0].handler({ install: true })).toMatchObject({ ok: false, exitCode: -1 });
-    expect(await tools[0].handler({ install: true, pluginRoot: tmpdir() })).toMatchObject({ ok: false, exitCode: -1 });
+    expect(await tools[0].handler({ install: true })).toMatchObject({
+      ok: false,
+      exitCode: -1
+    });
+    expect(
+      await tools[0].handler({ install: true, pluginRoot: tmpdir() })
+    ).toMatchObject({ ok: false, exitCode: -1 });
   });
 
   describe('installRoot', () => {
@@ -111,6 +119,21 @@ describe('run_upgrade', () => {
     }
   });
 
+  test('a cancelled install stops and says so, never reporting a pass', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'run-upgrade-install-'));
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'fixture', version: '0.0.0' }));
+    const controller = new AbortController();
+    controller.abort();
+    try {
+      expect(await installDeps(dir, controller.signal)).toMatchObject({
+        ok: false,
+        message: 'bun install was cancelled.'
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test('install reports a failing bun install with its exit code and stderr', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'run-upgrade-install-'));
     writeFileSync(join(dir, 'package.json'), '{ not json');
@@ -134,7 +157,9 @@ describe('run_upgrade', () => {
     );
     Object.assign(process.env, { AGENT_HOME: home, SHELL: '/bin/zsh', ZDOTDIR: zdot });
     try {
-      const result = await tools[0].handler({ version: '0.9.0', options: { installLauncher: true } });
+      const result = await tools[0].handler(
+        { version: '0.9.0', options: { installLauncher: true } }
+      );
       expect(result).toMatchObject({ ok: true, report: { token: 'present', launcher: { appended: true } } });
       expect(readFileSync(join(zdot, '.zshrc'), 'utf-8')).toContain('agent()');
     } finally {

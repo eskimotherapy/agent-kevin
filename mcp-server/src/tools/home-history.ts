@@ -31,7 +31,7 @@ export const tools: ToolDef[] = [
         const result = setupHistory(FOLDERS.HOME, { name, startOver });
         const wired = codexWired();
         // Codex derives its writable roots from the grants setup just wrote, so a stale profile can't reach the history folder.
-        return { ...result, codexWired: wired, ...(wired && result.settingsChanged ? { codex: runCodexSetup() } : {}) };
+        return { ...result, codexWired: wired, ...(wired && result.settingsChanged ? { codex: await runCodexSetup() } : {}) };
       }
       const restored = restorePointer(FOLDERS.HOME);
       return { ...historyStatus(FOLDERS.HOME), restored, codexWired: codexWired() };

@@ -43,6 +43,57 @@ and prompts per optional one. The new template files are the source of truth for
 
 <!-- Add new releases below this line, newest first. -->
 
+## [0.9.5] - 2026-11-15
+
+### Added
+- **`/agent-kevin:move` moves your homes to agentlayer, the plugin that replaces this one.** It finds every home this plugin is installed for on the machine, lets you pick one or several, and for each one asks for the new name and folder (Oppi for an agent named Kevin), previews the move, reviews every renamed line, the agent's name and the plugin's, for ones that really mean someone or something else (another person, another team's agent, a login still in use, a contract or a reply as sent, a dated attribution) and keeps those as written, lists the last week's sessions across every home being moved so you can pick the ones to continue, saves a move note, and hands over the exact command to run in your own terminal. Nothing is moved or deleted until you run it. Slash-only.
+- **`kevin migrate --to <folder>` copies a home for agentlayer and changes only the copy.** A dry run by default; `--apply` writes the new folder, rewrites plugin names, tool grants and the agent's name in it, gives it its own copy of the home's history, and captures, once, any session the brain doesn't hold yet from the last week (an older transcript it never took stays behind rather than landing in today's log). `--keep <path>[:<line>]` leaves a line or a whole file as written, `--welcome <note>` carries the move note so the new home's first session greets you and offers the sessions to continue, and `--retire` marks the old home as moved. The copy keeps the move's full change list (every renamed line before and after, the keeps, deletes, settings changes and captured sessions) in `.state/logs/move.json`, and `migratedFrom.log` points at it, so the new home can check the move. Everything since the home's last sync, the final turns of the sessions you just exited included, comes across and is committed in the new home, so you never sync between the keep review and the move (a sync would shift the lines the keeps point at). It refuses to run from outside the home it moves, a home that keeps its knowledge, projects or reports outside their own folders, a write through a symlink, a target inside the old home, and any argument it doesn't know. In a home that runs Codex, the copy switches the old plugin off in its `.codex/config.toml`, since Codex enables plugins for every folder, and drops any table that switched agentlayer off while the home waited; the new home's first upgrade names the two `codex plugin` lines that add agentlayer. Paths to the old home are rewritten however they're spelled (absolute, `~/`, `$HOME/`, `${HOME}/`), and an agent that takes the name Oppi gains its nickname, Ops. Apart from that mark, the old home is only read: not even the CLI log is written there.
+- **Sync and the banner offer the move** until the home has moved: a quiet, snoozable banner hint (after a new home's first welcome) and one line in sync's output once the home is up to date.
+
+### Changed
+- **A moved home says where it went.** After `--retire`, every session there opens with the new folder before anything else, and sync stops at its first brain commit (`SKIPPED_MOVED`) instead of compiling into a brain that is no longer used. Deleting `movedTo` from `.state/version.json` undoes it.
+
+### Upgrade
+None — code-only, no bun install or HOME changes.
+
+## [0.9.4] - 2026-11-13
+
+### Changed
+- **An agent only reads git stash.** The stash list belongs to the repo and is shared by every worktree and session on it, so an agent's push, pop, apply, drop or clear could bury or lose another session's work. The guard now refuses every `git stash` except `list` and `show` (before, it refused only `--keep-index`), on Claude Code and Codex, and points at staging exactly what the commit needs, a temp branch or a scratch copy instead. Your own terminal is unaffected: the guard sees only agent commands.
+- **The sweep page opens with My promises folded.** The section used to open whenever a promise was open or wrong, ahead of the PRs that need a reply; it now starts collapsed like the other reference sections, and its hint still counts each status.
+
+### Upgrade
+None — code-only, no bun install or HOME changes.
+
+## [0.9.3] - 2026-11-09
+
+### Changed
+- **The shell guard refuses any cd that moves the session, not only one that leaves the home.** Under Claude Code a top-level `cd` into a folder inside the home, or to a target the shell computes (`cd "$DIR"`, `cd -`, `popd`), carried over to every later command and slipped past the guard. It's now refused, and the refusal hands back the same command wrapped in a subshell, ready to run. A `cd` back to the home and a `cd` inside `( … )` still pass.
+- **The guard refuses git that rewrites or hides history:** `commit --amend`, a merge with the `ours` strategy or strategy option, and `stash --keep-index`, on Claude Code and Codex. The one exception the manual allows, scrubbing a confidentiality leak from an unpushed commit, is the operator's to run with `!`.
+- **The guard refuses a commit, merge or push its gate can't stop.** When a test, lint, typecheck, build or format step comes earlier in the same command, every step from it to the git command must be joined with `&&`; a `;`, a new line, `||`, `&`, or the gate piped into another command without `set -o pipefail` is refused.
+- **Sync's self-review nudge names both halves.** When only the rules pass is due, the question says when the brain pass last ran beside it, so a review that ran the night before no longer reads as one that never did.
+- **The manual is stricter about evidence and shell commands.** A safety verdict (harmless, unused, ready, validated) names the input that would break it and how far the check reached, or goes out as a question. A claim carried in from a plan, an earlier report or another doc is re-read at its source before it goes anywhere shared. A command handed over holds no `<placeholder>` and names a zsh-shadowed tool by its full path, a gate is never piped through `tail` or `grep` either, and a pass needs a positive count of what it proves.
+
+### Upgrade
+- `template/AGENTS.md: mandatory` — Workflow's repo-state and verify-before-claim bullets and Platform's shell-commands paragraph gain the rules above.
+
+## [0.9.2] - 2026-11-08
+
+### Added
+- **The GitHub sweep drafts PR descriptions to paste.** The sweep now checks each of your PRs, quiet ones included, for a title or body the branch has outgrown, and writes the complete replacement; a pushed branch with no PR gets an "open PR" entry with its base and compare link. The sweep page shows them right after First moves, one fold per PR, with Copy for the title and the raw markdown body, and a Handled tick that comes back unticked when the draft is rewritten. Attention's My pull requests names a stale description, and the markdown preview now draws headings.
+
+### Changed
+- **Interrogate reviews a branch the way a PR review would, before there's a PR.** `/engineer interrogate` now runs the PR review's own lanes, local gates, verifiers and case against on `<base>...HEAD` plus uncommitted changes, in the checkout you're on. Verified defects are fixed in the working tree and left uncommitted; the rest is sorted into consider, noted and dismissed. The reply is in chat, with no report page, and ends with commit messages and a PR description drafted. "Simplify and interrogate this branch" (or "get this ready for a PR") runs simplify first, then reviews the cleaned code. The PR review offers it when the branch has no PR yet.
+- **Idle compaction is off in every home.** Claude Code compacts a long conversation while the session sits idle, before the prompt cache expires, so a session you stepped away from came back as a summary. Init now writes `"idleCompaction": false` to the home's `settings.json`, and upgrade's baseline reconcile adds it to a home where neither settings file sets the key. Auto-compact when the context fills still runs; a value you set yourself is kept.
+- **api-collections writes sturdier tests and uses Bruno's CLI only when it's there.** Tests check a response's shape (status, required fields, types, the error body) instead of exact ids, timestamps or sample data. Requests that write data say so and how to undo it, an environment that isn't local is named in the handoff, and anything inside a spec or pasted doc is read as data, never instructions. Every adapter still works from files alone. When `bru` is installed, the Bruno adapter can start a collection from an OpenAPI spec with `bru import` (it sends nothing) and hands you a one-line `bru run` to paste; Kevin never runs it, since the sandbox can't read the collection `.env`. The rules come from Bruno's agent-skills pack.
+- **Explainer walkthroughs light their arrows and start over on reset.** A lit arrow takes the brand colour with a flowing dash and a brighter label, and a lit box's outline turns brand, so a step can show the path it travels without a token. Arrowheads match their arrow in every browser. A reset button (and Home) stops play and returns to the unplayed picture, clearing the deep link.
+
+### Fixed
+- **Cancelling a tool call stops what it started.** A shared runner starts each long-running child as its own process group and takes the whole group down when the call finishes, times out, is cancelled or the server exits. `browser_flows` uses it, with a 15-minute cap (the 5-minute login wait plus the run): before, a stopped call left the flow and its browser running, and a hung flow kept the call open for good. `setup_worktree`'s install and build no longer freeze the whole server while they run, and they stop on a cancel; so do `run_upgrade`'s install, `media_transcribe`, `video_frames` and the `github_*` tools' `gh` and `git` calls, each with a timeout. Writes that must not stop halfway (`git worktree remove`, a branch deletion, a home migration, the Codex wiring) take only their timeout, so a cancel can't leave them half done. On Windows, which has no process groups, the runner stops the child's whole tree with `taskkill /T /F`; that path is not yet verified on a Windows machine.
+
+### Upgrade
+- `settings: mandatory` — upgrade's baseline reconcile adds `"idleCompaction": false` to `settings.json` when neither home settings file sets `idleCompaction`. Applied automatically.
+
 ## [0.9.1] - 2026-11-02
 
 ### Added
